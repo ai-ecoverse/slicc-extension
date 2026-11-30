@@ -28,7 +28,7 @@
   "devDependencies": {
     "@ai-ecoverse/slicc-browsers": "1.42.0",
     "@ai-ecoverse/slicc-cdp": "2.2.9",
-    "@ai-ecoverse/slicc-shared-web": "2.19.1",
+    "@ai-ecoverse/slicc-shared-web": "2.20.0",
     "@biomejs/biome": "2.6.8",
     "@semantic-release/exec": "7.1.0",
     "esbuild": "0.28.2",
