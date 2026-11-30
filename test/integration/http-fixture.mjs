@@ -3,6 +3,10 @@ import { extId } from './extension-page.mjs';
 
 export const receiver = 'https://upstream.test/hello';
 
+const stopDeadline = 30000;
+const stopRepeat = 1000;
+const stopQuiet = 500;
+
 export function pause(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -39,6 +43,7 @@ export function readable(result) {
 
 export function lens(chrome) {
   const panels = new WeakMap();
+  const stops = [];
 
   async function workerTargets() {
     const { targetInfos } = await chrome.cdp.send('Target.getTargets');
@@ -87,6 +92,20 @@ export function lens(chrome) {
     return page;
   }
 
+  function listed(targets) {
+    return JSON.stringify(targets.map(({ type, url, attached }) => ({ type, url, attached })));
+  }
+
+  async function alive() {
+    const left = await workerTargets();
+    assert.ok(left.length > 0, 'the worker is not listed before the action');
+  }
+
+  async function stopped() {
+    const left = await workerTargets();
+    assert.equal(left.length, 0, `the worker is listed before the action: ${listed(left)}`);
+  }
+
   async function running(page) {
     await page.evaluate(() =>
       chrome.runtime.sendMessage({ type: 'document-row' }).catch(() => null)
@@ -95,19 +114,47 @@ export function lens(chrome) {
       const count = (await workerTargets()).length;
       return { done: count > 0, value: count };
     });
-    assert.deepEqual(await inWorker('true'), { value: true });
-    assert.ok((await workerTargets()).length > 0);
+    assert.deepEqual(await inWorker('chrome.runtime.id'), { value: extId });
+    await alive();
   }
 
-  async function stop(page) {
+  async function halt(page) {
     await page.send('ServiceWorker.enable');
     await page.send('ServiceWorker.stopAllWorkers');
     await page.send('ServiceWorker.disable');
-    await eventually(async () => ({ done: (await workerTargets()).length === 0, value: true }));
-    assert.equal((await workerTargets()).length, 0);
   }
 
-  return { inWorker, workerTargets, extension, running, stop };
+  async function stop(page) {
+    const started = Date.now();
+    await halt(page);
+    let calls = 1;
+    let issued = Date.now();
+    let listedAt = issued;
+    for (;;) {
+      await pause(50);
+      const left = await workerTargets();
+      const now = Date.now();
+      if (left.length === 0) {
+        if (now - listedAt >= stopQuiet) break;
+        continue;
+      }
+      listedAt = now;
+      if (now - started >= stopDeadline) {
+        assert.fail(
+          `the worker is still listed ${now - started} ms after ${calls} ServiceWorker.stopAllWorkers: ${listed(left)}`
+        );
+      }
+      if (now - issued >= stopRepeat) {
+        await halt(page);
+        calls += 1;
+        issued = Date.now();
+      }
+    }
+    stops.push({ ms: Date.now() - started, settled: listedAt - started, calls });
+    await stopped();
+  }
+
+  return { inWorker, workerTargets, extension, running, stop, stopped, alive, stops };
 }
 
 export const plainFlags = [

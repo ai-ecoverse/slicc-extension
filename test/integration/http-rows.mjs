@@ -13,6 +13,7 @@ export async function first(lens, t, { to, from, warm }, trials = 20) {
     );
     if (warm) await lens.running(panel);
     else await lens.stop(panel);
+    await (warm ? lens.alive() : lens.stopped());
     await page.goto(
       `${to}early?${new URLSearchParams({ n: unique('early'), url: `${receiver}?n=${unique('receiver')}` })}`
     );
@@ -43,6 +44,7 @@ export function httpRows(context) {
       name: 'the first script of an https Seven or www document reads a CORS-less receiver, worker stopped or running',
       async run(t, report) {
         const counts = {};
+        const from = context.lens.stops.length;
         for (const host of ['seven.sliccy.ai', 'www.sliccy.ai']) {
           for (const warm of [false, true]) {
             counts[`${host}-${warm ? 'warm' : 'cold'}`] = await first(context.lens, t, {
@@ -51,7 +53,12 @@ export function httpRows(context) {
             });
           }
         }
-        report(`row-h2: ${JSON.stringify(counts)}`);
+        const stops = context.lens.stops.slice(from);
+        const slowest = Math.max(...stops.map((stop) => stop.ms));
+        const repeated = stops.filter((stop) => stop.calls > 1).length;
+        report(
+          `row-h2: ${JSON.stringify(counts)} stops=${stops.length} slowest=${slowest} repeated=${repeated}`
+        );
         assert.deepEqual(Object.values(counts), [20, 20, 20, 20]);
       },
     },
