@@ -189,6 +189,7 @@ export async function navigateDocument(context, t, options = {}) {
     );
     if (warm) await lens.running(panel);
     else await lens.stop(panel);
+    await (warm ? lens.alive() : lens.stopped());
     if (element === 'frame') {
       await page.send('Page.navigate', {
         url: `http://other.test/document-frameset?${new URLSearchParams({ src: url, n: unique('frameset') })}`,
