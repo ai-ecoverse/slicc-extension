@@ -278,7 +278,29 @@ async function sevenAttach(url) {
         onDetach: events(),
         attach: async (target) => attached.push(target),
         detach: async () => {},
-        sendCommand: async () => ({}),
+        sendCommand: async (_target, method) => {
+          if (method === 'Page.getFrameTree' || method === 'Page.getResourceTree') {
+            return {
+              frameTree: {
+                frame: {
+                  id: 'root',
+                  loaderId: 'root-loader',
+                  url,
+                  securityOrigin: new URL(url).origin,
+                  mimeType: 'text/html',
+                },
+                childFrames: [],
+                resources: [],
+              },
+            };
+          }
+          if (method === 'Page.getNavigationHistory') {
+            return { currentIndex: 0, entries: [{ id: 1, url, userTypedURL: url, title: '' }] };
+          }
+          if (method === 'Page.createIsolatedWorld') return { executionContextId: 7 };
+          if (method === 'Runtime.evaluate') return { result: { type: 'string', value: 'null' } };
+          return {};
+        },
       },
     }
   );
@@ -292,23 +314,24 @@ async function sevenAttach(url) {
   }
 }
 
-test('the lease-pilot origin stays protected on both transports', async () => {
+test('the lease-pilot origin is an ordinary guard origin on both transports, beside a protected seven preview', async () => {
   const guard = strictGuard(protectedOrigins(protectedRules), protectedRules);
+  assert.deepEqual(await sevenAttach('https://ordinary.test/'), { refused: null, attached: 1 });
   for (const url of [`https://${pilot}/`, `https://${pilot}:443/play`]) {
-    assert.equal(guard.url(url), true, `guard.url ${url}`);
-    assert.equal(guard.target({ url, type: 'page' }), true, `guard.target ${url}`);
-    assert.deepEqual(await sevenAttach(url), {
-      refused: "slicc: refused: target is on seven's origin",
-      attached: 0,
-    });
+    assert.equal(guard.url(url), false, `guard.url ${url}`);
+    assert.equal(guard.target({ url, type: 'page' }), false, `guard.target ${url}`);
+    assert.deepEqual(await sevenAttach(url), { refused: null, attached: 1 }, `seven ${url}`);
     const tab = { id: 1, url, status: 'complete', windowId: 1 };
-    assert.equal(await isProtectedTab(tab, async () => tab), true, `isProtectedTab ${url}`);
+    assert.equal(await isProtectedTab(tab, async () => tab), false, `isProtectedTab ${url}`);
   }
-  const control = 'https://ordinary.test/';
-  assert.equal(guard.url(control), false, 'control: guard.url');
-  assert.equal((await sevenAttach(control)).attached, 1, 'control: seven attaches');
-  const tab = { id: 1, url: control, status: 'complete', windowId: 1 };
-  assert.equal(await isProtectedTab(tab, async () => tab), false, 'control: isProtectedTab');
+  const preview = 'https://main--seven.sliccy.ai/';
+  assert.equal(guard.url(preview), true, 'preview: guard.url');
+  assert.deepEqual(await sevenAttach(preview), {
+    refused: "slicc: refused: target is on seven's origin",
+    attached: 0,
+  });
+  const tab = { id: 1, url: preview, status: 'complete', windowId: 1 };
+  assert.equal(await isProtectedTab(tab, async () => tab), true, 'preview: isProtectedTab');
 });
 
 test('the content scripts exclude the lease-pilot host', () => {

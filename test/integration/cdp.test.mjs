@@ -618,8 +618,8 @@ test('open, attach and navigate refuse seven and the vault', async () => {
   const blocked = [
     'https://seven.sliccy.ai/',
     'https://vault.sliccy.ai/oauth/callback',
-    'https://echo.sliccy.ai/',
-    'http://a.b.sliccy.ai:8443/x',
+    'https://main--seven.sliccy.ai/',
+    'http://www.sliccy.ai:8443/x',
     'devtools://devtools/bundled/inspector.html',
     'blob:https://vault.sliccy.ai/abc',
     'view-source:https://vault.sliccy.ai/',
@@ -659,14 +659,14 @@ test('open, attach and navigate refuse seven and the vault', async () => {
     params: { targetId: '11', flatten: true },
   });
   assert.deepEqual(session.result, { sessionId: '11' });
-  api.locations = new Map([[11, 'https://echo.sliccy.ai/']]);
-  const echoed = await command(cdp, connection, {
+  api.locations = new Map([[11, 'https://main--seven.sliccy.ai/']]);
+  const previewed = await command(cdp, connection, {
     id: 46,
     method: 'Runtime.evaluate',
     params: { expression: '1' },
     sessionId: '11',
   });
-  assert.equal(echoed.error, refused);
+  assert.equal(previewed.error, refused);
   api.locations = new Map([[11, 'https://vault.sliccy.ai/']]);
   const later = await command(cdp, connection, {
     id: 43,

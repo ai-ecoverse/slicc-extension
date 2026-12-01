@@ -1268,10 +1268,155 @@ export function requestUrl(params) {
   return typeof u === 'string' ? u : '';
 }
 
-export function patternProtected(guard, domains, pattern) {
-  const text = typeof pattern?.urlPattern === 'string' ? pattern.urlPattern : '*';
+const HOST_END = '/?#:';
+
+function zoneMachines(rules) {
+  return [
+    ...rules.hosts.map((host) => ({ name: host.toLowerCase(), skip: null })),
+    ...(rules.zones ?? []).map((zone) => ({
+      name: zone.domain.toLowerCase(),
+      skip: zone.unprotectedLabels ?? [],
+    })),
+  ];
+}
+
+function zoneStart(machines) {
+  return ['U', ...machines.map((m, i) => (m.skip ? `L${i}:` : `D${i}:0`))];
+}
+
+const SCHEME_STEPS = {
+  S: (c) => (c === '/' ? [] : c === ':' ? ['C1'] : ['S']),
+  C1: (c) => (c === '/' ? ['C2'] : c === ':' ? ['C1'] : ['S']),
+};
+
+function endStep(m, kind, c) {
+  if (HOST_END.includes(c)) return ['A'];
+  return kind === 'E' && c === '.' ? [`T${m}:`] : [];
+}
+
+function labelStep(m, machine, label, c) {
+  if (c === '.') return label !== '#' && machine.skip.includes(label) ? [] : [`D${m}:0`];
+  const next = label === '#' ? '#' : label + c;
+  const known = next !== '#' && machine.skip.some((s) => s.startsWith(next));
+  return [`L${m}:${known ? next : '#'}`];
+}
+
+function nameStep(m, machine, k, c) {
+  if (machine.name[k] !== c) return [];
+  return [k + 1 === machine.name.length ? `E${m}:` : `D${m}:${k + 1}`];
+}
+
+function hostStep(machines, state, c) {
+  const at = state.indexOf(':');
+  const m = Number(state.slice(1, at));
+  const rest = state.slice(at + 1);
+  const kind = state[0];
+  if (kind === 'E' || kind === 'T') return endStep(m, kind, c);
+  if (c === ':') return ['U'];
+  if (HOST_END.includes(c)) return [];
+  if (kind === 'L') return labelStep(m, machines[m], rest, c);
+  return nameStep(m, machines[m], Number(rest), c);
+}
+
+function zoneStep(machines, state, c) {
+  if (state === 'A') return ['A'];
+  if (SCHEME_STEPS[state]) return SCHEME_STEPS[state](c);
+  if (state === 'C2') return c === '/' ? zoneStart(machines) : [];
+  if (c === '@') return zoneStart(machines);
+  if (state === 'U') return '/?#'.includes(c) ? [] : ['U'];
+  return hostStep(machines, state, c);
+}
+
+function globTokens(text) {
+  const out = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\' && i + 1 < text.length) out.push({ c: text[++i] });
+    else if (c === '*' || c === '?') out.push({ wild: c });
+    else out.push({ c });
+  }
+  return out;
+}
+
+function zoneAlphabet(machines) {
+  const used = new Set(machines.flatMap((m) => [...m.name, ...(m.skip ?? []).join('')]));
+  const other = [...'qxzjkw_0123456789'].find((c) => !used.has(c)) ?? '_';
+  return [...new Set([...used, '.', '@', ':', '/', '?', '#', other])];
+}
+
+function tokenMoves(machines, alphabet, token, i, state) {
+  if (token.c !== undefined) return zoneStep(machines, state, token.c).map((next) => [i + 1, next]);
+  const to = token.wild === '*' ? i : i + 1;
+  const moves = alphabet.flatMap((c) => zoneStep(machines, state, c).map((next) => [to, next]));
+  return token.wild === '*' ? [[i + 1, state], ...moves] : moves;
+}
+
+const hostComplete = (state) => state[0] === 'E' || state[0] === 'T';
+
+export const PATTERN_LIMIT = 4096;
+export const PATTERN_BUDGET = 200000;
+export const PATTERN_UNANALYSABLE =
+  'slicc: refused: Fetch pattern is too large or complex to check against protected origins';
+
+export function patternReachesProtectedHost(rules, pattern, budget = PATTERN_BUDGET) {
+  const machines = zoneMachines(rules);
+  if (machines.length === 0) return false;
+  const tokens = globTokens(pattern.toLowerCase());
+  const alphabet = zoneAlphabet(machines);
+  const seen = new Set(['0|S']);
+  const queue = [[0, 'S']];
+  while (queue.length > 0) {
+    const [i, state] = queue.pop();
+    if (state === 'A' || (i === tokens.length && hostComplete(state))) return true;
+    if (i === tokens.length) continue;
+    for (const [j, next] of tokenMoves(machines, alphabet, tokens[i], i, state)) {
+      const key = `${j}|${next}`;
+      if (seen.has(key)) continue;
+      if (seen.size >= budget) throw new Error(PATTERN_UNANALYSABLE);
+      seen.add(key);
+      queue.push([j, next]);
+    }
+  }
+  return false;
+}
+
+function namesProtectedName(rules, text) {
   const lower = text.toLowerCase();
-  if (domains.some((d) => lower.includes(d))) return true;
+  const plain = lower.replace(/\\(.)/g, '$1');
+  return zoneMachines(rules).some((m) => lower.includes(m.name) || plain.includes(m.name));
+}
+
+const PATTERN_AUTHORITY_END = '/\\?#';
+const patternAuthorityEnd = (token) =>
+  token.c !== undefined && PATTERN_AUTHORITY_END.includes(token.c);
+
+function literalOrigin(text) {
+  const tokens = globTokens(text);
+  const at = tokens.findIndex(
+    (t, i) => t.c === ':' && tokens[i + 1]?.c === '/' && tokens[i + 2]?.c === '/'
+  );
+  if (at < 1) return null;
+  const scheme = tokens.slice(0, at);
+  let end = at + 3;
+  while (end < tokens.length && !patternAuthorityEnd(tokens[end])) end++;
+  const authority = tokens.slice(at + 3, end);
+  if (authority.length === 0 || authority.some((t) => t.wild)) return null;
+  const host = authority.map((t) => t.c).join('');
+  const schemes = scheme.some((t) => t.wild)
+    ? ['https', 'http']
+    : [scheme.map((t) => t.c).join('')];
+  const urls = schemes.map((s) => `${s}://${host}/`);
+  return urls.every((url) => URL.canParse(url)) ? urls : null;
+}
+
+export function patternProtected(guard, rules, pattern) {
+  const text = typeof pattern?.urlPattern === 'string' ? pattern.urlPattern : '*';
+  if (text.length > PATTERN_LIMIT) throw new Error(PATTERN_UNANALYSABLE);
+  const lower = text.toLowerCase();
+  if (rules.domains.some((d) => lower.includes(d))) return true;
+  const literal = literalOrigin(text);
+  if (literal) return literal.some((url) => urlProtected(guard, url, { readOnly: true }));
+  if (namesProtectedName(rules, text) && patternReachesProtectedHost(rules, text)) return true;
   const concrete = text.replace(/\\(.)/g, '$1').replace(/\*/g, '').replace(/\?/g, 'a');
   return urlProtected(guard, concrete, { readOnly: true });
 }
@@ -1305,22 +1450,26 @@ export function patternMatches(pattern, paused) {
 export function initScriptPrefix(rules) {
   const domains = JSON.stringify(rules.domains);
   const hosts = JSON.stringify(rules.hosts);
+  const zones = JSON.stringify(
+    (rules.zones ?? []).map((zone) => [`.${zone.domain}`, zone.unprotectedLabels ?? []])
+  );
   const any = JSON.stringify(rules.anySchemes.map((s) => `${s}:`));
   const privileged = JSON.stringify(rules.protectedSchemes.map((s) => `${s}:`));
   const exceptions = JSON.stringify(rules.schemeExceptions);
   const web = JSON.stringify(rules.schemes.map((s) => `${s}:`));
   return (
     `if ((function () { var p = location.protocol; if (${any}.indexOf(p) >= 0) return true; ` +
+    `function named(n) { return ${hosts}.indexOf(n) >= 0 || ${domains}.some(function (d) { return n === d || n.slice(-d.length - 1) === "." + d; }) || ` +
+    `${zones}.some(function (z) { var l = n.slice(0, n.length - z[0].length); return n.slice(-z[0].length) === z[0] && l.indexOf(".") < 0 && z[1].indexOf(l) < 0; }); } ` +
     `if (${privileged}.indexOf(p) >= 0 && ${exceptions}.indexOf(p + "//" + location.hostname.toLowerCase()) < 0) return true; ` +
     'try { var o = new URL(self.origin), s = o.protocol, oh = o.hostname.toLowerCase().replace(/\\.$/, ""); ' +
     `if (${any}.indexOf(s) >= 0) return true; ` +
     `if (${privileged}.indexOf(s) >= 0 && ${exceptions}.indexOf(s + "//" + oh) < 0) return true; ` +
-    `if (${web}.indexOf(s) >= 0 && (${hosts}.indexOf(oh) >= 0 || ${domains}.some(function (d) { return oh === d || oh.slice(-d.length - 1) === "." + d; }))) return true; ` +
+    `if (${web}.indexOf(s) >= 0 && named(oh)) return true; ` +
     '} catch (e) {} ' +
     'var h = ("" + (document.domain || location.hostname || "")).toLowerCase(); ' +
     'if (h.slice(-1) === ".") h = h.slice(0, -1); if (h === "") return false; ' +
-    `if (${hosts}.indexOf(h) >= 0) return true; ` +
-    `return ${domains}.some(function (d) { return h === d || h.slice(-d.length - 1) === "." + d; }); ` +
+    'return named(h); ' +
     '})()) { throw "slicc: refused: init script on a protected origin"; }\n'
   );
 }

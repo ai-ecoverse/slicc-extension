@@ -614,7 +614,10 @@ async function attached(f, next) {
 const TABS = [
   [`blob:https://www.sliccy.ai/${uuid}`, { attach: REFUSED }],
   [`blob:https://sub.sliccy.ai/${uuid}`, { attach: REFUSED }],
-  [`blob:https://sliccy.ai/${uuid}`, { attach: REFUSED }],
+  [`blob:https://main--seven.sliccy.ai/${uuid}`, { attach: REFUSED }],
+  [`blob:https://sliccy.ai/${uuid}`, all('answered')],
+  [`blob:https://get.sliccy.ai/${uuid}`, all('answered')],
+  [`blob:https://a.b.sliccy.ai/${uuid}`, all('answered')],
   [`blob:https://vault.sliccy.ai/${uuid}`, { attach: REFUSED }],
   [`blob:null/${uuid}`, { attach: REFUSED }],
   [`blob:https://ordinary.test:99999/${uuid}`, { attach: REFUSED }],

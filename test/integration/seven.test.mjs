@@ -142,7 +142,7 @@ test('lease-pilot.sliccy.ai gets no page API and no lifted CORS while seven.slic
   });
 });
 
-test('a seven page cannot open, attach to, or navigate to echo.sliccy.ai', async (t) => {
+test('a seven page cannot open or navigate to a seven preview, while echo.sliccy.ai is an ordinary destination', async (t) => {
   const page = await chrome.visit(t, 'https://seven.sliccy.ai/');
   const answer = await page.evaluate(async () => {
     const cdp = globalThis.sliccExtension.cdp;
@@ -154,7 +154,7 @@ test('a seven page cannot open, attach to, or navigate to echo.sliccy.ai', async
         return error.message;
       }
     };
-    const opened = await fail('Target.createTarget', { url: 'https://echo.sliccy.ai/' });
+    const opened = await fail('Target.createTarget', { url: 'https://main--seven.sliccy.ai/' });
     const created = await cdp.send('Target.createTarget', { url: 'https://other.test/' });
     const session = await cdp.send('Target.attachToTarget', {
       targetId: created.targetId,
@@ -162,16 +162,32 @@ test('a seven page cannot open, attach to, or navigate to echo.sliccy.ai', async
     });
     const navigated = await fail(
       'Page.navigate',
+      { url: 'https://main--seven.sliccy.ai/' },
+      session.sessionId
+    );
+    const echoNavigated = await fail(
+      'Page.navigate',
       { url: 'https://echo.sliccy.ai/' },
       session.sessionId
     );
     await cdp.send('Target.closeTarget', { targetId: created.targetId }).catch(() => undefined);
-    return { opened, navigated, control: typeof session.sessionId };
+    const echo = await cdp.send('Target.createTarget', { url: 'https://echo.sliccy.ai/' }).then(
+      (result) => typeof result.targetId,
+      (error) => error.message
+    );
+    return { opened, navigated, echoNavigated, echo, control: typeof session.sessionId };
   });
   assert.equal(answer.opened, refused);
   assert.equal(answer.navigated, refused);
   assert.equal(answer.control, 'string', 'control: other.test opens and attaches');
+  assert.equal(answer.echoNavigated, 'ran', 'echo.sliccy.ai is an ordinary navigation');
+  assert.equal(answer.echo, 'string', 'echo.sliccy.ai opens as an ordinary tab');
   const { targetInfos } = await chrome.cdp.send('Target.getTargets');
-  const echo = targetInfos.find((info) => info.type === 'page' && info.url.includes('echo'));
-  assert.equal(echo, undefined, 'no echo tab was opened');
+  const preview = targetInfos.find(
+    (info) => info.type === 'page' && info.url.includes('main--seven')
+  );
+  assert.equal(preview, undefined, 'no preview tab was opened');
+  for (const info of targetInfos.filter((item) => item.url.startsWith('https://echo.sliccy.ai/'))) {
+    await chrome.cdp.send('Target.closeTarget', { targetId: info.targetId }).catch(() => undefined);
+  }
 });
