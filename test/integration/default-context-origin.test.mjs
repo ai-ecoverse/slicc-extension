@@ -37,6 +37,27 @@ const UNMAPPED = [
       'an error page is judged by the frame tree from its documentURL and unreachableURL, not by the target call',
   },
   {
+    row: {
+      url: 'https://main--seven.sliccy.ai/path?secret=query#fragment',
+      documentURL: 'chrome-error://chromewebdata/',
+      unreachableURL: 'https://main--seven.sliccy.ai/path?secret=query#fragment',
+      protected: false,
+    },
+    reason:
+      'an error page is judged by the frame tree from its documentURL and unreachableURL, not by the target call',
+  },
+  {
+    row: {
+      url: 'https://get.sliccy.ai/path?secret=query#fragment',
+      documentURL: 'chrome-error://chromewebdata/',
+      unreachableURL: 'https://get.sliccy.ai/path?secret=query#fragment',
+      previous: true,
+      protected: true,
+    },
+    reason:
+      'an error page the guard itself blocked is judged by the frame tree from its documentURL, unreachableURL and the blocked record, not by the target call',
+  },
+  {
     row: { url: 'http://127.0.0.1:5710/index.html', protected: true },
     reason: "the row needs the file's extra origins, which production does not configure",
   },
@@ -91,6 +112,32 @@ const FRAME_TREE_ROWS = [
     url: 'https://seven.sliccy.ai/path?secret=query#fragment',
     documentURL: 'https://seven.sliccy.ai/path?secret=query#fragment',
     protected: true,
+  },
+  {
+    url: 'https://get.sliccy.ai/path?secret=query#fragment',
+    documentURL: 'chrome-error://chromewebdata/',
+    unreachableURL: 'https://get.sliccy.ai/path?secret=query#fragment',
+    protected: false,
+  },
+  {
+    url: 'https://get.sliccy.ai/path?secret=query#fragment',
+    documentURL: 'chrome-error://chromewebdata/',
+    unreachableURL: 'https://get.sliccy.ai/path?secret=query#fragment',
+    navigating: true,
+    protected: false,
+  },
+  {
+    url: 'https://main--seven.sliccy.ai/path?secret=query#fragment',
+    documentURL: 'chrome-error://chromewebdata/',
+    unreachableURL: 'https://main--seven.sliccy.ai/path?secret=query#fragment',
+    navigating: true,
+    protected: true,
+  },
+  {
+    url: 'https://sliccy.ai/path?secret=query#fragment',
+    documentURL: 'chrome-error://chromewebdata/',
+    unreachableURL: 'https://sliccy.ai/other',
+    protected: false,
   },
 ].map((row) => ({ row, reason: FRAME_TREE }));
 const OPAQUE = new Set(['', 'null', '://', 'about://']);
@@ -400,7 +447,7 @@ const ABSENT = {
 };
 
 test('every target row of the pinned descriptor has only known fields, and every row the target call does not exercise fully is named', () => {
-  assert.equal(rows.length, 109);
+  assert.equal(rows.length, 137);
   for (const row of rows) {
     for (const key of Object.keys(row)) assert.ok(FIELDS.has(key), `unknown field ${key}`);
     if (FRAME_TREE_FIELDS.some((key) => key in row)) {

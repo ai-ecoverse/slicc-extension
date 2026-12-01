@@ -1580,7 +1580,7 @@ class Connection {
     if (world) throw new Error(world);
     if (method === 'Fetch.enable') {
       const patterns = Array.isArray(params.patterns) ? params.patterns : [];
-      if (patterns.some((p) => patternProtected(guard, protectedRules.domains, p))) refusal();
+      if (patterns.some((p) => patternProtected(guard, protectedRules, p))) refusal();
     }
   }
 

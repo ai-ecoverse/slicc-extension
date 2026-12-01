@@ -49,6 +49,7 @@ const guard: Guard = {
 export const PROTECTED_RULES: {
   domains: readonly string[];
   hosts: readonly string[];
+  zones?: readonly { domain: string; unprotectedLabels: readonly string[] }[];
   schemes: readonly string[];
   innerSchemes: readonly string[];
   protectedSchemes: readonly string[];

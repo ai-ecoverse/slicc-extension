@@ -1752,10 +1752,14 @@ function requestKey(params: CDPPayload | undefined): string | undefined {
 }
 
 export function initScriptGuard(): string {
+  const zones: [string, readonly string[]][] = [];
+  for (const zone of PROTECTED_RULES.zones ?? [])
+    zones.push([`.${zone.domain}`, zone.unprotectedLabels]);
   const rules = JSON.stringify({
     s: PROTECTED_RULES.schemes,
     h: PROTECTED_RULES.hosts,
     d: PROTECTED_RULES.domains,
+    z: zones,
     p: PROTECTED_RULES.protectedSchemes,
     x: PROTECTED_RULES.schemeExceptions,
   });
@@ -1765,7 +1769,8 @@ export function initScriptGuard(): string {
     `var l=self.location;if(l&&q(l.protocol.slice(0,-1),l.hostname.toLowerCase()))return true;` +
     `try{var u=new URL(o),h=u.hostname.toLowerCase().replace(/\\.$/,''),` +
     `s=u.protocol.slice(0,-1);return q(s,h)||r.s.indexOf(s)>=0&&(r.h.indexOf(h)>=0||r.d.some(function(d){` +
-    `return h===d||h.slice(-d.length-1)==='.'+d}))}catch(e){return false}})(${rules},self.origin))` +
+    `return h===d||h.slice(-d.length-1)==='.'+d})||r.z.some(function(z){var l=h.slice(0,h.length-z[0].length);` +
+    `return h.slice(-z[0].length)===z[0]&&l.indexOf('.')<0&&z[1].indexOf(l)<0}))}catch(e){return false}})(${rules},self.origin))` +
     `throw new Error(${refusal});\n`
   );
 }

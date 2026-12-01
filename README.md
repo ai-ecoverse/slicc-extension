@@ -10,7 +10,9 @@ Chrome MV3 extension that serves both six (the hosted leader tab on `www.sliccy.
 
 ## Seven — Chrome debugger
 
-`sliccExtension.cdp` is a CDP command surface on the `slicc-fetch` port. The service worker accepts the port only when `trusted()` passes. Opening, attaching and navigating refuse protected origins (from `@ai-ecoverse/slicc-browsers` 1.5.0). Protected origins include all `*.sliccy.ai` hosts and `vault.sliccy.ai` specifically.
+`sliccExtension.cdp` is a CDP command surface on the `slicc-fetch` port. The service worker accepts the port only when `trusted()` passes. Opening, attaching and navigating refuse protected origins from the pinned `@ai-ecoverse/slicc-browsers` catalog. Under `sliccy.ai`, a host exactly one label deep is protected unless the catalog's `protectedOrigins.zones` lists its label as unprotected (`get`, `mcpcat`, `echo`, `lease-pilot`). That covers seven, www, branch previews such as `main--seven` and the vault hosts; `vault.sliccy.ai` is also protected by name. The apex and names two or more labels deep are ordinary pages, but cookies on `sliccy.ai` and `.sliccy.ai` stay protected because the protected hosts read them. Seven's `Fetch.enable` refuses a pattern whose host part is a protected host after URL parsing, or whose host part has wildcards and could match a protected host, such as `*.sliccy.ai/*` or `*seven.sliccy.ai*`; a pattern longer than 4096 characters, or one too complex to check, is refused as unanalysable. Patterns whose host part is a wildcard alone, such as `*` or `*/data*`, are registered, and the requests they pause are still judged by their own URL: a paused request to a protected origin is never delivered. Six registers every pattern and applies the same paused-request judgement. Init scripts refuse to run on protected hosts.
+
+Cookies whose domain is `sliccy.ai` or `.sliccy.ai` count as protected for the CDP cookie methods: `Network.getCookies`, `Network.getAllCookies` and `Storage.getCookies` drop them from their results, and `Network.setCookie`, `Network.setCookies`, `Storage.setCookies` and `Network.deleteCookies` refuse to write or delete them. This filter is defence in depth. Pages on the ordinary hosts under the zone (the apex, `get`, `mcpcat`, `echo`, `lease-pilot` and names two or more labels deep) can still read and write such cookies themselves through `document.cookie` and `cookieStore`, because the browser scopes those cookies to every host under `sliccy.ai`; this is by design, and the extension adds no in-page cookie guard. As a standing rule, SLICC's own hosts keep no secret in a parent-domain cookie; the only parent-domain cookie they set is the non-secret `slicc-home=www`, set from script.
 
 All tabs on one CDP connection share a 64 MiB retained-byte limit for script metadata, cached script events and held pause data. A debugger owner that would exceed it drops its records and resumes privately; commit and drop release its bytes, and the next ordinary document can start again.
 
@@ -72,17 +74,17 @@ Only a host that matches the catalog's `seven.originHostPattern`, one label unde
 
 ## PRE-1 origin protection
 
-Protected origins (from slicc-browsers 1.5.0):
+Which pages get which extension surfaces. This follows the manifest and the Seven role; which hosts the CDP guard protects as targets is the catalog rule above.
 
-| Origin                     | Content scripts | Relay fetch |     CDP (content script)      |     CDP (bridge)     | Side panel | Secrets |
-| -------------------------- | :-------------: | :---------: | :---------------------------: | :------------------: | :--------: | :-----: |
-| www.sliccy.ai              |        ✓        |      ✓      | ✓ (protected targets blocked) | ✓ (three-factor pin) |     ✓      |    ✓    |
-| seven.sliccy.ai            |        ✓        |      ✓      | ✓ (protected targets blocked) |          —           |     —      |    —    |
-| vault.sliccy.ai            |        ✓        |      ✓      | ✓ (protected targets blocked) |          —           |     —      |    —    |
-| Branch hosts (*.sliccy.ai) |        ✓        |      ✓      | ✓ (protected targets blocked) |          —           |     —      |    —    |
-| External sites             |        —        |      —      |               —               |          —           |     —      |    —    |
+| Page                                                          | Content scripts | Relay fetch |     CDP (content script)      |     CDP (bridge)     | Side panel | Secrets |
+| ------------------------------------------------------------- | :-------------: | :---------: | :---------------------------: | :------------------: | :--------: | :-----: |
+| www.sliccy.ai                                                 |        ✓        |      ✓      | ✓ (protected targets blocked) | ✓ (three-factor pin) |     ✓      |    ✓    |
+| seven.sliccy.ai and other one-label hosts such as main--seven |        ✓        |      ✓      | ✓ (protected targets blocked) |          —           |     —      |    —    |
+| vault.sliccy.ai, vault-preview.sliccy.ai, vault-\*.sliccy.ai  |        —        |      —      |               —               |          —           |     —      |    —    |
+| get, mcpcat, echo and lease-pilot under sliccy.ai, the apex   |        —        |      —      |               —               |          —           |     —      |    —    |
+| External sites                                                |        —        |      —      |               —               |          —           |     —      |    —    |
 
-Both six's bridge CDP and seven's content-script CDP refuse to target protected origins. Six's pages cannot get CDP or relay access to seven's or the vault's tabs. Seven's relay keeps refusing protected targets. Both refuse the deprecated `Network.setRequestInterception` and `Network.continueInterceptedRequest` on every session; intercept requests through `Fetch` instead.
+Both six's bridge CDP and seven's content-script CDP refuse to target protected origins, so neither can drive or read seven's, www's or the vault's tabs. The relay fetch is separate: it sends the page's request from the service worker without credentials and does not consult the protected-origin rules. Both refuse the deprecated `Network.setRequestInterception` and `Network.continueInterceptedRequest` on every session; intercept requests through `Fetch` instead.
 
 ## Development
 

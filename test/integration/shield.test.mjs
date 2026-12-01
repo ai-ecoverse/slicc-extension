@@ -865,7 +865,7 @@ test('S7 createTarget refuses blob: and view-source: URLs over seven and the vau
       'view-source:https://vault.sliccy.ai/',
       'blob:https://seven.sliccy.ai/xyz',
       'view-source:https://seven.sliccy.ai/page',
-      'https://sliccy.ai/',
+      'https://main--seven.sliccy.ai/',
     ]) {
       out[url] = (await h.attempt('Target.createTarget', { url })).error ?? 'created';
     }

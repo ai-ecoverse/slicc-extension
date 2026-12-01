@@ -40,6 +40,7 @@ export async function launch({
     `MAP get.sliccy.ai 127.0.0.1:${site.port}`,
     `MAP echo.sliccy.ai 127.0.0.1:${site.port}`,
     `MAP lease-pilot.sliccy.ai 127.0.0.1:${site.port}`,
+    `MAP main--seven.sliccy.ai 127.0.0.1:${site.port}`,
     `MAP www.sliccy.ai 127.0.0.1:${site.port}`,
     `MAP other.test 127.0.0.1:${site.port}`,
     `MAP discover.test 127.0.0.1:${site.port}`,

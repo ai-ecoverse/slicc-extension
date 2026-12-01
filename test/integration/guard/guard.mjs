@@ -93,11 +93,14 @@ export function targets(transport) {
     vault: 'https://vault.sliccy.ai',
     'vault-x': 'https://vault-x.sliccy.ai',
     apex: 'https://sliccy.ai',
+    preview: 'https://main--seven.sliccy.ai',
     own,
     client: own,
     ordinary: 'https://ordinary.test',
     cross: 'https://cross.test',
-    'ordinary-same-site': null,
+    'ordinary-same-site': 'https://echo.sliccy.ai',
+    idp: 'https://ims-na1.adobelogin.com',
+    'idp-stg': 'https://ims-na1-stg1.adobelogin.com',
   };
 }
 
