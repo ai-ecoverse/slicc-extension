@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v2.20.0
+    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.1.0
     secrets: inherit
     with:
       test-glob: test/integration/*.test.mjs
@@ -29,7 +29,6 @@ jobs:
       timeout-minutes: 30
       review-timeout-minutes: 90
       node-options: --max-old-space-size=4096
-      node-version: '>=26.13.0 <27'
       strict-tests: |
         **/*guard*.test.*
         **/*security*.test.*
