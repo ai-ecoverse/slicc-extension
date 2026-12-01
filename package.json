@@ -26,7 +26,7 @@
     "test:six": "vitest run"
   },
   "devDependencies": {
-    "@ai-ecoverse/slicc-browsers": "1.46.0",
+    "@ai-ecoverse/slicc-browsers": "1.47.0",
     "@ai-ecoverse/slicc-cdp": "2.7.0",
     "@ai-ecoverse/slicc-shared-web": "3.1.0",
     "@biomejs/biome": "2.6.8",
