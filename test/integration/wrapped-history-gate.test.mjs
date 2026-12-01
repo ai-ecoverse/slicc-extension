@@ -226,7 +226,6 @@ for (const transport of ['seven', 'six-bridge']) {
       ['empty entries', () => ({ currentIndex: 0, entries: [] })],
       ['index out of range', () => ({ currentIndex: 9, entries: [{ id: 1, url: ord }] })],
       ['empty entry url', () => ({ currentIndex: 0, entries: [{ id: 1, url: '' }] })],
-      ['about:blank entry', () => ({ currentIndex: 0, entries: [{ id: 1, url: 'about:blank' }] })],
       [
         'throw',
         () => {
@@ -246,6 +245,13 @@ for (const transport of ['seven', 'six-bridge']) {
         );
       });
     }
+
+    test(`${transport}: ${scheme} accepts ordinary about:blank history`, async (t) => {
+      const f = await fixture(transport, { tabUrl: ord, treeUrl: ord, histUrl: 'about:blank' });
+      t.after(f.close);
+      assert.equal(f.attached, true);
+      assert.equal((await f.command('Page.captureSnapshot')).data, resultMarker);
+    });
 
     for (const [name, prot] of [
       ['vault', protVault],

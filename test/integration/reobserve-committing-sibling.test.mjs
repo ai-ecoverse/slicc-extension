@@ -407,7 +407,7 @@ test('main confirmed error plus protected sign-in child stays locked', async (t)
       url: ERROR,
       unreachableUrl: SIGN_IN,
     }),
-    true
+    false
   );
   await siblingCommit(fixture);
   await settle(tab);
@@ -609,58 +609,6 @@ test('mutation: blind re-stamp would admit a protected live child', async (t) =>
   assert.notEqual(tab.debuggerChildInfo.get('error-session').revision, tab.debuggerRevision);
   tab.debuggerChildInfo.get('error-session').revision = tab.debuggerRevision;
   tab.debuggerChildInfo.get('error-session').url = CANARY;
-  assert.equal(fixture.connection.debuggerGate.knownChildren(tab), true);
-});
-
-test('mutation: routing childReobservePass through errorRootAllowed admits the sign-in child', async (t) => {
-  const { fixture, tab, trees, setParentTree } = await fixtureFor(t, {
-    unreachable: SIGN_IN,
-    canaryTarget: CANARY,
-    tabUrl: MAIN_FAILED,
-    mainErrorOccurred: true,
-  });
-  fixture.connection.state.failed.set(11, MAIN_FAILED);
-  setParentTree({
-    frame: {
-      id: 'root',
-      loaderId: 'ordinary-document',
-      url: ERROR,
-      unreachableUrl: MAIN_FAILED,
-    },
-  });
-  trees.set('error-session', {
-    frame: {
-      id: 'ERROR_TARGET',
-      loaderId: 'error-loader',
-      url: ERROR,
-      unreachableUrl: SIGN_IN,
-    },
-  });
-  const pass = fixture.connection.childReobservePass.bind(fixture.connection);
-  fixture.connection.childReobservePass = async (tabId, targetInfo, childTree, ...rest) => {
-    if (!targetInfo || !childTree) return false;
-    const type = targetInfo?.type;
-    if (type && type !== 'iframe' && type !== 'worker') return false;
-    const liveUrl = targetInfo?.url;
-    if (liveUrl && fixture.connection.protectedOrigin(liveUrl)) return false;
-    const root = childTree?.frame;
-    if (root && String(root.url || '').startsWith('chrome-error:')) {
-      if (!(await fixture.connection.errorRootAllowed(tabId, root))) return false;
-      const unreachable = String(root.unreachableUrl || '');
-      if (
-        !unreachable ||
-        !/^https?:\/\//.test(unreachable) ||
-        !URL.canParse(unreachable) ||
-        fixture.connection.protectedOrigin(unreachable)
-      )
-        return false;
-      return true;
-    }
-    return pass(tabId, targetInfo, childTree, ...rest);
-  };
-  await siblingCommit(fixture);
-  await settle(tab);
-  assert.equal(tab.debuggerChildInfo.get('error-session').revision, tab.debuggerRevision);
   assert.equal(fixture.connection.debuggerGate.knownChildren(tab), true);
 });
 

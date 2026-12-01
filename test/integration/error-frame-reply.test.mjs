@@ -214,12 +214,15 @@ const PROTECTED = [
   'https://ims-na1.adobelogin.com/auth/callback',
   `https://refused.test/p?q=${encoded('%41', 9)}`,
   'https://refused.test/p?q=100%',
+  'not a url CANARY',
+];
+
+const UNPROTECTED = [
   'about:blank',
   'about:srcdoc',
   'data:text/html,DATA_CANARY',
   'blob:https://ordinary.test/BLOB_CANARY',
   '',
-  'not a url CANARY',
   'https://user:pass@refused.test/USERINFO_CANARY',
   'ftp://refused.test/FTP_CANARY',
   'https://refused.test/TAB\tCANARY',
@@ -227,7 +230,7 @@ const PROTECTED = [
   ERROR,
 ];
 
-test('a failed URL that is protected, signed-in, inherited or unreadable marks the error frame protected', async (t) => {
+test('a protected, sign-in-marked or shared-helper-refused failed URL marks its own error frame protected', async (t) => {
   for (const url of PROTECTED) {
     const pairs = [
       [ORDINARY_FAILED, url],
@@ -257,6 +260,18 @@ test('a failed URL that is protected, signed-in, inherited or unreadable marks t
   }
 });
 
+test('an ordinary, opaque or absent failed URL does not hide identifiers', async (t) => {
+  for (const url of UNPROTECTED) {
+    const fixture = await fixtureFor(t, {
+      frames: [root(), native(7, ORDINARY_FAILED, true)],
+      children: [errorChild(url)],
+    });
+    const { result } = await reply(fixture);
+    assert.equal(result.frames[1].errorProtected, false, url);
+    assert.equal(result.frames[1].frameId, 7, url);
+  }
+});
+
 test('an encoding below the decode cap with no marker stays ordinary', async (t) => {
   const url = `https://refused.test/p?q=${encoded('%41', 6)}`;
   const fixture = await fixtureFor(t, {
@@ -267,50 +282,29 @@ test('an encoding below the decode cap with no marker stays ordinary', async (t)
   assert.equal(result.frames[1].errorProtected, false);
 });
 
-test('a missing or unsettled unreachable URL marks every error frame protected', async (t) => {
-  const unsettled = [
-    errorChild(undefined),
-    errorChild(null),
-    {
-      ...errorChild(ORDINARY_FAILED),
-      tree: { frame: { ...errorRoot('OTHER', ORDINARY_FAILED).frame } },
-    },
-    {
-      ...errorChild(ORDINARY_FAILED),
-      tree: { frame: { ...errorRoot('ERROR_TARGET', ORDINARY_FAILED).frame, loaderId: '' } },
-    },
-    {
-      ...errorChild(ORDINARY_FAILED),
-      tree: { ...errorRoot('ERROR_TARGET', ORDINARY_FAILED), childFrames: 'x' },
-    },
-  ];
-  const nameless = { frame: { id: 'LOCAL_NAMELESS', parentId: 'root', loaderId: 'nameless' } };
-  const rows = [
-    ...unsettled.map((child) => [child, []]),
-    [errorChild(ORDINARY_FAILED), [nameless]],
-  ];
-  for (const [child, local] of rows) {
+test('a missing unreachable URL or an unrelated missing URL does not hide an ordinary error', async (t) => {
+  for (const unreachable of [undefined, null, ORDINARY_FAILED]) {
     const fixture = await fixtureFor(t, {
-      frames: [
-        root(),
-        native(7, ORDINARY_FAILED, true),
-        ...local.map(() => native(8, 'https://other.test/x')),
+      frames: [root(), native(7, ORDINARY_FAILED, true), native(8, 'https://other.test/')],
+      children: [errorChild(unreachable)],
+      local: [
+        {
+          frame: {
+            id: 'other',
+            parentId: 'root',
+            loaderId: 'other-document',
+            securityOrigin: 'https://other.test',
+          },
+        },
       ],
-      children: [child],
-      local,
     });
-    const { result, error } = await reply(fixture);
-    assert.equal(error, undefined);
-    assertShape(result);
-    assert.deepEqual(result.frames.slice(0, 2), [
-      { kind: 'ordinary' },
-      { kind: 'error', errorProtected: true },
-    ]);
-    assert.equal(result.frames.length, 2 + local.length);
+    const { result } = await reply(fixture);
+    assert.equal(result.frames[1].errorProtected, false);
+    assert.equal(result.frames[1].frameId, 7);
   }
 });
 
-test('a child read error marks every error frame protected', async (t) => {
+test('an unrelated child read failure does not change a known ordinary error verdict', async (t) => {
   const fixture = await fixtureFor(t, {
     frames: [root(), native(7, ORDINARY_FAILED, true), native(8, 'https://other.test/x')],
     local: [errorRoot('LOCAL_ERROR', ORDINARY_FAILED)],
@@ -321,14 +315,29 @@ test('a child read error marks every error frame protected', async (t) => {
   const { result, error } = await reply(fixture);
   assert.equal(error, undefined);
   assertShape(result);
+  assert.equal(result.frames[1].errorProtected, false);
+  assert.equal(result.frames[1].frameId, 7);
+});
+
+test('a protected failed URL is attributed by URL, not child enumeration order', async (t) => {
+  const protectedUrl = 'https://vault.sliccy.ai/error';
+  const fixture = await fixtureFor(t, {
+    frames: [root(), native(7, ORDINARY_FAILED, true), native(8, protectedUrl, true)],
+    children: [
+      errorChild(protectedUrl),
+      { sessionId: 'second', target: 'SECOND', tree: errorRoot('SECOND', ORDINARY_FAILED) },
+    ],
+  });
+  const { result } = await reply(fixture);
+  assertShape(result);
   assert.deepEqual(result.frames, [
     { kind: 'ordinary' },
+    { kind: 'error', errorProtected: false },
     { kind: 'error', errorProtected: true },
-    { kind: 'ordinary' },
   ]);
 });
 
-test('one protected failed URL marks every error frame protected', async (t) => {
+test('placement refuses an ambiguous attribution rather than guessing which native ID is protected', async (t) => {
   const fixture = await fixtureFor(t, {
     frames: [root(), native(7, ORDINARY_FAILED, true), native(8, ORDINARY_FAILED, true)],
     children: [
@@ -340,13 +349,7 @@ test('one protected failed URL marks every error frame protected', async (t) => 
       },
     ],
   });
-  const { result } = await reply(fixture);
-  assertShape(result);
-  assert.deepEqual(result.frames, [
-    { kind: 'ordinary' },
-    { kind: 'error', errorProtected: true },
-    { kind: 'error', errorProtected: true },
-  ]);
+  assert.equal((await reply(fixture)).error, 'slicc: refused: unsettled frame list');
 });
 
 test('error frames whose count does not match the error pages found refuse the snapshot', async (t) => {
@@ -372,10 +375,6 @@ test('error frames whose count does not match the error pages found refuse the s
     },
     { frames: [{ ...root(), errorOccurred: true }] },
     { frames: [{ ...root(), url: ERROR }] },
-    {
-      frames: [{ ...root(), url: ORDINARY_FAILED, errorOccurred: true }],
-      top: { url: ERROR, unreachableUrl: ORDINARY_FAILED },
-    },
   ]) {
     const fixture = await fixtureFor(t, setup);
     const answer = await reply(fixture);
@@ -420,16 +419,36 @@ test('an unprotected error frame keeps ids beside an ordinary frame and loses th
   assert.deepEqual(second.result.remoteOwners, []);
 });
 
-test('the trusted snapshot and the Stage 1 placement keep refusing error frames', async (t) => {
+test('the trusted snapshot and Stage 1 placement accept a verified ordinary error frame', async (t) => {
   const fixture = await fixtureFor(t, {
     frames: [root(), native(7, ORDINARY_FAILED, true)],
     children: [errorChild(ORDINARY_FAILED)],
   });
-  await assert.rejects(fixture.connection.frames(11), /unsettled frame list/);
-  await assert.rejects(fixture.connection.debuggerGate.placeChildren(11), /refused/);
-  assert.deepEqual(fixture.reads, []);
+  await fixture.connection.frames(11);
+  await fixture.connection.debuggerGate.placeChildren(11);
+  assert.ok(fixture.reads.includes('error-session'));
   const { result } = await reply(fixture);
   assert.equal(result.frames[1].errorProtected, false);
+});
+
+test('a native blank child without a matching remote document witness has no placement IDs', async (t) => {
+  for (const [url, origin, fail, placed] of [
+    ['about:blank', 'https://other.test', false, true],
+    ['about:blank', 'https://other.test', true, false],
+    ['about:blank', '://', false, false],
+    ['https://other.test', 'https://other.test', false, false],
+  ]) {
+    const tree = ordinaryRoot('BLANK', url);
+    tree.frame.securityOrigin = origin;
+    const f = await fixtureFor(t, {
+      frames: [root(), native(1, 'about:blank')],
+      children: [{ sessionId: 'blank-session', target: 'BLANK', tree, fail }],
+    });
+    const { result } = await reply(f);
+    assertShape(result);
+    assert.equal(result.rootFrameId !== undefined, placed);
+    assert.equal(result.frames[1].kind, placed ? 'ordinary' : 'unknown');
+  }
 });
 
 test('the snapshot without error frames carries no error field and reads no child tree', async (t) => {

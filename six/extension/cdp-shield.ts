@@ -2,6 +2,9 @@ import type { CDPPayload } from '@slicc/shared-ts';
 import {
   boundIds,
   frameSets,
+  inheritedDocument,
+  missingInheritedOrigin,
+  needsOrigin,
   nodeSelectors,
   pruneSealed,
   pruneSnapshot,
@@ -10,7 +13,6 @@ import {
   sealedEvent,
   sealedNodes,
   sealedRead,
-  unknownFrame,
   wholePage,
 } from './cdp-frames.js';
 import { Wake } from './cdp-wake.js';
@@ -143,7 +145,7 @@ export function blobChildUrlProtected(url: unknown): boolean {
   return urlProtected(url);
 }
 
-export function blobTreeProtected(tree: unknown, parentOrigin: string): boolean {
+export function blobTreeProtected(tree: unknown): boolean {
   const root = isObj(tree) ? tree : {};
   const pending: unknown[] = Array.isArray(root['childFrames']) ? [...root['childFrames']] : [];
   while (pending.length > 0) {
@@ -154,10 +156,7 @@ export function blobTreeProtected(tree: unknown, parentOrigin: string): boolean 
     const origin = frame['securityOrigin'];
     if (blobChildUrlProtected(url)) return true;
     if (typeof origin === 'string' && urlProtected(origin)) return true;
-    const badUrl = typeof url !== 'string' || url === '';
-    const badOrigin = typeof origin !== 'string';
-    if ((badUrl || badOrigin) && !(inheritsParentDocument(url) && origin === parentOrigin))
-      return true;
+    if (missingInheritedOrigin(frame)) return true;
     if (Array.isArray(node['childFrames'])) pending.push(...node['childFrames']);
   }
   return false;
@@ -320,10 +319,6 @@ const SETTLES = new Set([
 const REROUTE_REFUSAL =
   'slicc: refused: the rewritten request answered with a protected url, so the guard failed it';
 const PAUSE_REFUSAL = 'slicc: refused: request was not paused toward this client';
-const UNRESOLVED_FRAME_CAP = 32;
-const UNRESOLVED_EVENT_CAP = 32;
-const UNRESOLVED_MS = 10000;
-
 export const GUARD_FETCH_PATTERN: CDPPayload = {
   urlPattern: '*',
   resourceType: 'Document',
@@ -616,6 +611,12 @@ export function urlProtected(text: string, readOnly = false): boolean {
 
 const SIGN_IN_MARKERS = ['redirect_uri=', 'client_id=', '/auth/callback'];
 const DECODE_ROUNDS = 8;
+
+function errorUrlProtected(text: unknown): boolean {
+  if (typeof text !== 'string' || !text) return false;
+  if (urlProtected(text) || signInMarked(text)) return true;
+  return URL.canParse(text) && signInMarked(new URL(text).href);
+}
 
 function signInMarked(text: string): boolean {
   let current = text;
@@ -1420,12 +1421,10 @@ function nameSeedOrigin(value: Record<string, unknown>): string {
 }
 
 function errorDocumentHidden(value: Record<string, unknown>): boolean {
-  if (['url', 'securityOrigin', 'unreachableUrl'].some((key) => urlNamed(value[key]))) return true;
-  const url = str(value['url']) ?? '';
-  if (!url.startsWith('chrome-error:')) return false;
-  const unreachable = value['unreachableUrl'];
-  if (typeof unreachable !== 'string' || unreachable === '') return true;
-  return urlNamed(unreachable);
+  return (
+    ['url', 'securityOrigin', 'unreachableUrl'].some((key) => urlNamed(value[key])) ||
+    (str(value['url'])?.startsWith('chrome-error:') === true && hostCarrier(value['name']))
+  );
 }
 
 function documentUrlHidden(value: Record<string, unknown>): boolean {
@@ -1504,7 +1503,7 @@ function scrubTargetInfoTitle(info: Record<string, unknown>): Record<string, unk
   if (title === '') return info;
   if (urlNamed(url)) return { ...info, title: nameSeedOrigin(info) };
   if (!url.startsWith('chrome-error:')) return info;
-  if (!historyTitleMarked(title)) return { ...info, title: '' };
+  if (!historyTitleMarked(title)) return info;
   const seed = title.includes('://') ? title : `https://${title}/`;
   return { ...info, title: nameSeedOrigin({ url: seed }) };
 }
@@ -1663,14 +1662,14 @@ function scrubDomDocumentNames(value: unknown): unknown {
   return out;
 }
 
-function urlOrErrorPage(url: string): boolean {
-  return urlNamed(url) || url.startsWith('chrome-error:');
-}
-
 function scrubWindowOpen(value: unknown): unknown {
   if (!isObj(value)) return value;
   const url = str(value['url']) ?? '';
-  if (!urlOrErrorPage(url)) return value;
+  if (
+    !urlNamed(url) &&
+    !(url.startsWith('chrome-error:') && [value['windowName'], value['title']].some(hostCarrier))
+  )
+    return value;
   const out = { ...value };
   delete out['windowName'];
   if (typeof out['title'] === 'string' && out['title'] !== '') {
@@ -1682,7 +1681,11 @@ function scrubWindowOpen(value: unknown): unknown {
 function scrubDownload(value: unknown): unknown {
   if (!isObj(value)) return value;
   const url = str(value['url']) ?? '';
-  if (!urlOrErrorPage(url)) return value;
+  if (
+    !urlNamed(url) &&
+    !(url.startsWith('chrome-error:') && hostCarrier(value['suggestedFilename']))
+  )
+    return value;
   return { ...value, suggestedFilename: '' };
 }
 
@@ -1712,7 +1715,7 @@ function historyTitleMarked(title: string): boolean {
   if (title === '') return false;
   if (title.includes('://') || title.startsWith('//')) return urlProtected(title);
   if (!/^[A-Za-z0-9.-]+$/.test(title) || !title.includes('.')) return false;
-  return urlProtected(title) || urlProtected(`https://${title}/`);
+  return urlProtected(`https://${title}/`);
 }
 
 export function redactHistory(result: CDPPayload): void {
@@ -1832,7 +1835,6 @@ export class Bounded<V> {
 export interface ShieldEvent {
   method: string;
   params?: CDPPayload;
-  at?: number;
 }
 
 type Send = (method: string, params?: CDPPayload) => Promise<CDPPayload>;
@@ -1861,6 +1863,8 @@ interface ContentTree {
 
 export class TabShield {
   private readonly requests = new Bounded<boolean>(5000);
+  private readonly fetchOwners = new Bounded<boolean>(5000);
+  private readonly requestOwners = new Bounded<boolean>(5000);
   private readonly held = new Bounded<ShieldEvent[]>(500);
   private readonly settled = new Bounded<true>(5000);
   private readonly frames = new Bounded<string[]>(1000);
@@ -1870,13 +1874,8 @@ export class TabShield {
   private readonly streams = new Bounded<UrlStream>(500);
   private readonly networkStreams = new NetworkStreams();
   private readonly hiddenFrames = new Bounded<true>(1000);
-  private readonly uncertainFrames = new Bounded<true>(1000);
-  private readonly frameParents = new Map<string, string>();
-  private readonly unresolved = new Map<string, ShieldEvent[]>();
-  private readonly attachDropped = new Set<string>();
-  private carried: ShieldEvent[] = [];
-  private sawProtected = false;
-  private hasUncertain = false;
+  private readonly residual = new Map<string, string>();
+  private frameRevision = 0;
   private readonly namedBodies = new Bounded<true>(2000);
   private readonly hops = new Bounded<Hop>(500);
   private readonly reroutes = new Map<string, (allowed: boolean) => void>();
@@ -1941,16 +1940,27 @@ export class TabShield {
     const url = str(frame['url']) ?? '';
     if (!url.startsWith('chrome-error:')) return true;
     const tab = await this.readLive();
-    if (await this.confirmedError(tab)) return true;
-    const unreachable = str(frame['unreachableUrl']);
-    if (unreachable === undefined || unreachable === '') return false;
-    if (/[\s\\\u0000-\u001f\u007f]/.test(unreachable) || !URL.canParse(unreachable)) return false;
-    const parsed = new URL(unreachable);
-    if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname) return false;
-    if (parsed.username || parsed.password) return false;
-    if (isUnparseableUrl(unreachable) || urlProtected(unreachable)) return false;
-    if (signInMarked(unreachable) || signInMarked(parsed.href)) return false;
-    return true;
+    const failed = str(frame['unreachableUrl']);
+    if (
+      failed &&
+      unfragmented(failed) === unfragmented(tab.url ?? '') &&
+      (await this.confirmedError(tab))
+    )
+      return true;
+    if (errorUrlProtected(frame['unreachableUrl'])) return false;
+    const native = await shieldProbe(this.readFrames().then((rows) => ({ rows })));
+    const rows = native['rows'];
+    return (
+      !Array.isArray(rows) ||
+      !rows.some(
+        (row) =>
+          isObj(row) &&
+          row['frameId'] === 0 &&
+          (!row['documentLifecycle'] || row['documentLifecycle'] === 'active') &&
+          row['errorOccurred'] &&
+          errorUrlProtected(row['url'])
+      )
+    );
   }
 
   private async settleInventoriedRoot(
@@ -1988,12 +1998,8 @@ export class TabShield {
     if (!(await this.errorRootAllowed(mainFrame))) refuse(PROTECTED_RULES.refusal);
     this.mainFrameId = main;
     this.rootUnreachable = str(mainFrame['unreachableUrl']) ?? '';
-    const pending: { node: unknown; parentId: string }[] = [{ node: root, parentId: '' }];
-    while (pending.length > 0) {
-      const next = pending.pop();
-      if (!next) continue;
-      await this.inventoryNode(next.node, next.parentId, main, pending);
-    }
+    const pending: unknown[] = [root];
+    while (pending.length) await this.inventoryNode(pending.pop(), main, pending);
     return {
       frameId: main,
       loaderId,
@@ -2047,28 +2053,18 @@ export class TabShield {
     }
   }
 
-  private async inventoryNode(
-    node: unknown,
-    parentId: string,
-    main: string,
-    pending: { node: unknown; parentId: string }[]
-  ): Promise<void> {
+  private async inventoryNode(node: unknown, main: string, pending: unknown[]): Promise<void> {
     if (!isObj(node)) return;
     const frame = isObj(node['frame']) ? node['frame'] : {};
     const url = `${str(frame['url']) ?? ''}${str(frame['urlFragment']) ?? ''}`;
     const origin = str(frame['securityOrigin']) ?? '';
     const id = str(frame['id']);
     if (id) this.frames.set(id, [url, origin]);
-    if (id && parentId) this.frameParents.set(id, parentId);
-    if (id && parentId && this.frameProtected(parentId)) this.hiddenFrames.set(id, true);
     if (id && id !== main && (extensionOrigin(url) || extensionOrigin(origin))) {
       this.hiddenFrames.set(id, true);
-      return;
-    }
-    if (urlProtected(url) || urlProtected(origin)) refuse(PROTECTED_RULES.refusal);
-    if (await this.inheritedProtected(frame)) refuse(PROTECTED_RULES.refusal);
+    } else if (await this.inheritedProtected(frame)) refuse(PROTECTED_RULES.refusal);
     for (const child of Array.isArray(node['childFrames']) ? node['childFrames'] : []) {
-      pending.push({ node: child, parentId: id || parentId });
+      pending.push(child);
     }
   }
 
@@ -2128,6 +2124,7 @@ export class TabShield {
     const binding = await this.bind(method, rewritten);
     await this.gate(method, input);
     this.inputGate(method);
+    const revision = this.frameRevision;
     let result: CDPPayload;
     try {
       result = await this.wake.command(
@@ -2149,7 +2146,12 @@ export class TabShield {
     if (reroute !== undefined) await this.settleReroute(pauseId, reroute);
     if (this.blockedFlag) refuse(PROTECTED_RULES.refusal);
     await this.checkReturn(method, input);
-    const opened = await this.after(method, await this.unseal(seal, method, result ?? {}), input);
+    const opened = await this.after(
+      method,
+      await this.unseal(seal, method, result ?? {}),
+      input,
+      revision
+    );
     await this.checkReturn(method, input);
     this.documents.learn(opened, binding.document);
     return opened;
@@ -2157,21 +2159,22 @@ export class TabShield {
 
   private frameHidden(frame: CDPPayload): boolean {
     const origin = frame['securityOrigin'];
-    if (this.frameProtected(str(frame['id']) ?? '') || unknownFrame(frame)) return true;
+    if (this.frameProtected(str(frame['id']) ?? '') || missingInheritedOrigin(frame)) return true;
     if (extensionOrigin(frame['url']) || extensionOrigin(origin)) return true;
-    return [origin, frame['url'], frame['unreachableUrl']].some(
-      (url) => typeof url === 'string' && url !== '' && urlProtected(url)
+    return (
+      urlProtected(str(origin) ?? '') ||
+      urlProtected(str(frame['url']) ?? '') ||
+      errorUrlProtected(frame['unreachableUrl'])
     );
   }
 
   private async sealFor(method: string, params: CDPPayload): Promise<Sealed | undefined> {
     if (!sealedRead(method)) return undefined;
+    const revision = this.frameRevision;
     const tree = await this.send('Page.getFrameTree', {}).catch(() =>
       refuse(PROTECTED_RULES.refusal)
     );
-    await resolveFrameOrigins(tree['frameTree'], this.uncertainFrames, (id) =>
-      this.documentOrigin(id)
-    );
+    await this.resolveTree(tree['frameTree'], revision);
     const frames = frameSets(tree['frameTree'], (frame) => this.frameHidden(frame));
     if (frames.visible.size === 0) refuse(PROTECTED_RULES.refusal);
     const seal: Sealed = { ...frames, nodes: new Set<unknown>() };
@@ -2323,37 +2326,118 @@ export class TabShield {
     return frameIn(tree['frameTree'], frameId);
   }
 
-  private async documentOrigin(frameId: string): Promise<string> {
+  async popupInfo(info: CDPPayload): Promise<CDPPayload> {
+    const withheld = redacted(info);
+    try {
+      const root = await this.frameOf(undefined);
+      if (
+        !root?.['loaderId'] ||
+        root['url'] !== info['url'] ||
+        urlProtected(str(root['securityOrigin']) ?? '')
+      )
+        return withheld;
+      const answer = await this.readWorld(str(root['id']) ?? '', '[self.origin, document.title]');
+      if (
+        !Array.isArray(answer) ||
+        typeof answer[0] !== 'string' ||
+        !answer[0] ||
+        urlProtected(answer[0]) ||
+        typeof answer[1] !== 'string'
+      )
+        return withheld;
+      if ((await this.frameOf(undefined))?.['loaderId'] === root['loaderId'] && !this.blocked)
+        return { ...info, title: answer[1] };
+    } catch {}
+    return withheld;
+  }
+
+  private async readWorld(frameId: string, expression: string): Promise<unknown> {
     const world = await this.send('Page.createIsolatedWorld', { frameId, worldName: ABOUT_WORLD });
+    if (!Number.isInteger(world['executionContextId'])) throw new Error('no isolated world');
     const answer = await this.send('Runtime.evaluate', {
-      expression: 'self.origin',
+      expression,
       contextId: world['executionContextId'],
       returnByValue: true,
     });
     const result = answer['result'];
-    const origin = isObj(result) ? str(result['value']) : undefined;
-    if (answer['exceptionDetails'] !== undefined || origin === undefined) {
-      throw new Error('no origin');
+    if (answer['exceptionDetails'] !== undefined) throw new Error('no world result');
+    return isObj(result) ? result['value'] : undefined;
+  }
+
+  private async documentOrigin(frameId: string): Promise<string> {
+    const value = await this.readWorld(frameId, 'self.origin');
+    if (typeof value !== 'string') throw new Error('no origin');
+    return value;
+  }
+
+  private async frameOrigin(frame: CDPPayload): Promise<string> {
+    const id = str(frame['id']) ?? '';
+    const revision = this.frameRevision;
+    const loader = str(frame['loaderId']);
+    const origin = await this.documentOrigin(id).catch(() => '');
+    const current = await this.frameOf(id);
+    if (!loader || current?.['loaderId'] !== loader || this.frameRevision !== revision)
+      refuse(UNSETTLED_REFUSAL);
+    if (
+      urlProtected(str(current?.['url']) ?? '') ||
+      errorUrlProtected(current?.['unreachableUrl'])
+    ) {
+      this.hiddenFrames.set(id, true);
+      this.residual.delete(id);
+      refuse(PROTECTED_RULES.refusal);
     }
-    return origin;
+    const currentOrigin = str(current?.['securityOrigin']) ?? '';
+    const result = urlProtected(currentOrigin)
+      ? currentOrigin
+      : origin || currentOrigin || str(frame['securityOrigin']) || '';
+    if (this.residual.get(id) === loader && result) {
+      this.frames.set(id, [str(frame['url']) ?? '', result]);
+      if (urlProtected(result)) this.hiddenFrames.set(id, true);
+      else this.hiddenFrames.delete(id);
+      this.residual.delete(id);
+    }
+    return result;
+  }
+
+  private async resolveTree(tree: unknown, revision = this.frameRevision): Promise<void> {
+    const check = () => {
+      if (this.frameRevision !== revision) refuse(UNSETTLED_REFUSAL);
+    };
+    check();
+    await resolveFrameOrigins(
+      tree,
+      (_id, frame) => this.frameOrigin(frame),
+      (frame) => {
+        check();
+        const id = str(frame['id']) ?? '';
+        const loader = str(frame['loaderId']) ?? '';
+        if (missingInheritedOrigin(frame) && !this.frameProtected(id)) {
+          this.residual.set(id, loader);
+          this.hiddenFrames.set(id, true);
+        } else if (frame['securityOrigin'] && this.residual.get(id) === loader) {
+          const urls = [str(frame['url']) ?? '', str(frame['securityOrigin']) ?? ''];
+          this.frames.set(id, urls);
+          if (urls.some((url) => urlProtected(url)) || errorUrlProtected(frame['unreachableUrl']))
+            this.hiddenFrames.set(id, true);
+          else this.hiddenFrames.delete(id);
+          this.residual.delete(id);
+        }
+      }
+    );
+    check();
   }
 
   private async inheritedProtected(frame: CDPPayload): Promise<boolean> {
-    const frameId = str(frame['id']) ?? '';
-    let current: CDPPayload | undefined = frame;
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const url = str(current['url']) ?? '';
-      if (urlProtected(url) || urlProtected(str(current['securityOrigin']) ?? '')) return true;
-      if (url !== '' && !url.startsWith('about:')) return false;
-      try {
-        return urlProtected(await this.documentOrigin(frameId));
-      } catch {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      current = await this.frameOf(frameId).catch(() => undefined);
-      if (!current) return true;
-    }
-    return true;
+    const reported = str(frame['securityOrigin']) ?? '';
+    if (
+      urlProtected(reported) ||
+      urlProtected(str(frame['url']) ?? '') ||
+      (frame['parentId'] && errorUrlProtected(frame['unreachableUrl']))
+    )
+      return true;
+    if (!needsOrigin(frame)) return false;
+    const origin = await this.frameOrigin(frame);
+    return !origin || urlProtected(origin);
   }
 
   private async openBlank(params: CDPPayload, about: URL): Promise<CDPPayload> {
@@ -2605,10 +2689,7 @@ export class TabShield {
     return unreachable !== undefined && unfragmented(unreachable) === unfragmented(url);
   }
 
-  private async protectedHistory(
-    onRefused?: (url: string) => void,
-    opts: { rejectAbout?: boolean } = {}
-  ): Promise<void> {
+  private async protectedHistory(onRefused?: (url: string) => void): Promise<void> {
     const history = await this.send('Page.getNavigationHistory', {}).catch(() =>
       refuse(UNSETTLED_REFUSAL)
     );
@@ -2617,7 +2698,6 @@ export class TabShield {
     const entry = typeof index === 'number' ? entries[index] : undefined;
     if (!isObj(entry) || typeof entry['url'] !== 'string' || !entry['url'])
       refuse(UNSETTLED_REFUSAL);
-    if (opts.rejectAbout && entry['url'].startsWith('about:')) refuse(UNSETTLED_REFUSAL);
     if (urlProtected(entry['url'])) {
       onRefused?.(entry['url']);
       refuse(PROTECTED_RULES.refusal);
@@ -2636,7 +2716,12 @@ export class TabShield {
       reads && !method.startsWith('Runtime.')
         ? await this.witnessed(frameId, !method.startsWith('Debugger.'))
         : await this.contentTree();
-    if (frameId !== undefined && !frameIn(tree.frameTree, frameId)) refuse(PROTECTED_RULES.refusal);
+    if (frameId !== undefined) {
+      const frame = frameIn(tree.frameTree, frameId);
+      if (this.residual.has(frameId)) await this.resolveTree(tree.frameTree);
+      if (!frame || (await this.inheritedProtected(frame)) || this.frameProtected(frameId))
+        refuse(PROTECTED_RULES.refusal);
+    }
     if (reads && tree.sealed) refuse(PROTECTED_RULES.refusal);
   }
 
@@ -2679,8 +2764,8 @@ export class TabShield {
     return frames;
   }
 
-  blobFrameProtected(tree: unknown, origin: string): boolean {
-    return blobTreeProtected(tree, origin);
+  blobFrameProtected(tree: unknown): boolean {
+    return blobTreeProtected(tree);
   }
 
   private async blobTree(): Promise<ContentTree> {
@@ -2688,10 +2773,12 @@ export class TabShield {
     const url = tab.url ?? '';
     const origin = blobOrigin(url);
     if (!origin || (tab.pendingUrl && tab.pendingUrl !== url)) refuse(UNSETTLED_REFUSAL);
+    const revision = this.frameRevision;
     const tree = await this.contentTree();
     const root = frameIn(tree.frameTree, undefined);
     if (root?.['url'] !== url || root['securityOrigin'] !== origin) refuse(UNSETTLED_REFUSAL);
-    if (this.blobFrameProtected(tree.frameTree, origin)) refuse(PROTECTED_RULES.refusal);
+    await this.resolveTree(tree.frameTree, revision);
+    if (this.blobFrameProtected(tree.frameTree)) refuse(PROTECTED_RULES.refusal);
     return tree;
   }
 
@@ -2726,7 +2813,7 @@ export class TabShield {
     const url = tab.url ?? '';
     const wrapped = PROTECTED_RULES.innerSchemes.some((scheme) => url.startsWith(`${scheme}:`));
     if (!wrapped && tab.pendingUrl && tab.pendingUrl !== url) return;
-    await this.protectedHistory(undefined, { rejectAbout: wrapped });
+    await this.protectedHistory();
   }
 
   private async admit(method: string, params: CDPPayload): Promise<void> {
@@ -2784,7 +2871,8 @@ export class TabShield {
 
   private admitFrame(params: CDPPayload): void {
     const frameId = str(params['frameId']);
-    if (frameId && this.frameProtected(frameId)) refuse(PROTECTED_RULES.refusal);
+    if (frameId && this.frameProtected(frameId) && !this.residual.has(frameId))
+      refuse(PROTECTED_RULES.refusal);
   }
 
   private admitWorlds(method: string, params: CDPPayload): void {
@@ -2857,7 +2945,18 @@ export class TabShield {
     return params;
   }
 
-  private async after(method: string, result: CDPPayload, params: CDPPayload): Promise<CDPPayload> {
+  private async targetInfo(info: CDPPayload): Promise<CDPPayload> {
+    if (isProtectedTargetType(info['type'])) refuse(PROTECTED_RULES.refusal);
+    if (inheritedDocument(info)) return this.popupInfo(info);
+    return isProtectedTarget(str(info['url']) ?? '') ? redacted(info) : info;
+  }
+
+  private async after(
+    method: string,
+    result: CDPPayload,
+    params: CDPPayload,
+    revision = this.frameRevision
+  ): Promise<CDPPayload> {
     if (method === 'Page.captureSnapshot') {
       const data = (str(result['data']) ?? '').replace(/=\r?\n/g, '');
       if (redactText(data) !== data) refuse(PROTECTED_RULES.refusal);
@@ -2874,21 +2973,17 @@ export class TabShield {
     const resourceStream = isObj(resource) ? str(resource['stream']) : undefined;
     if (resourceStream) this.streams.set(resourceStream, new UrlStream());
     if (method === 'Page.getFrameTree' || method === 'Page.getResourceTree') {
-      await resolveFrameOrigins(result['frameTree'], this.uncertainFrames, (id) =>
-        this.documentOrigin(id)
-      );
-      this.rememberParents(result['frameTree']);
+      if (method === 'Page.getFrameTree' && revision !== this.frameRevision) {
+        revision = this.frameRevision;
+        result['frameTree'] = (await this.send(method, {}))['frameTree'];
+      }
+      await this.resolveTree(result['frameTree'], revision);
       this.pruneFrames(result['frameTree']);
-      this.flushUnresolved();
     }
     if (COOKIE_READERS.has(method)) dropProtectedCookies(result);
     if (method === 'Page.getNavigationHistory') redactHistory(result);
-    if (method === 'Target.getTargetInfo' && isObj(result['targetInfo'])) {
-      const info = result['targetInfo'];
-      if (isProtectedTargetType(info['type'])) refuse(PROTECTED_RULES.refusal);
-      if (isProtectedTarget(str(info['url']) ?? '', false, 'unknown'))
-        result['targetInfo'] = redacted(info);
-    }
+    if (method === 'Target.getTargetInfo' && isObj(result['targetInfo']))
+      result['targetInfo'] = await this.targetInfo(result['targetInfo']);
     if (method === 'Network.streamResourceContent') {
       return this.networkStreams.buffer(str(params['requestId']) ?? '', result);
     }
@@ -2913,53 +3008,89 @@ export class TabShield {
     if (method === 'Fetch.requestPaused') return this.onPaused(p);
     if (method === 'Fetch.authRequired') return this.onAuth(p);
     if (this.wake.hides(method, p)) return [];
+    if (['Page.frameAttached', 'Page.frameDetached', 'Page.frameNavigated'].includes(method))
+      this.frameRevision++;
     if (method === 'Page.frameAttached') return this.onAttached(p);
-    this.track(p);
-    if (this.watchCommit(method, p)) return this.carry([]);
-    if (profiled(method) && this.worlds.foreign) return this.carry([]);
-    if (this.worlds.hides(p)) return this.carry([]);
-    return this.frameGate(method, p) ?? this.finishEvent(method, p);
+    if (method === 'Page.frameDetached') this.residual.delete(str(p['frameId']) ?? '');
+    if (method === 'Page.frameNavigated' && isObj(p['frame'])) {
+      const frame = p['frame'];
+      const id = str(frame['id']);
+      if (id) this.residual.delete(id);
+      if (id && needsOrigin(frame)) {
+        const revision = this.frameRevision;
+        this.documents.frame(frame);
+        this.hiddenFrames.set(id, true);
+        this.residual.set(id, str(frame['loaderId']) ?? '');
+        return this.frameOrigin(frame).then(
+          (origin) =>
+            revision !== this.frameRevision
+              ? []
+              : this.routeEvent(method, { ...p, frame: { ...frame, securityOrigin: origin } }, ''),
+          () => []
+        );
+      }
+    }
+    return this.routeEvent(method, p, id);
   }
 
-  private frameGate(method: string, params: CDPPayload): ShieldEvent[] | undefined {
-    const frameId = this.eventFrame(params);
-    const state = this.ancestorState(frameId);
-    if (this.frameProtected(frameId) || state === 'protected') {
-      const requestId = str(params['requestId']);
-      if (requestId) this.requests.set(requestId, true);
-      return this.carry([]);
+  private routeEvent(
+    method: string,
+    p: CDPPayload,
+    id: string
+  ): ShieldEvent[] | Promise<ShieldEvent[]> {
+    if (
+      (method === 'Network.webSocketFrameReceived' ||
+        method === 'Network.webSocketFrameSent' ||
+        method === 'Network.dataReceived') &&
+      (this.requestOwners.get(id) !== false || this.requests.get(id) !== false)
+    )
+      return [];
+    this.track(p);
+    if (
+      this.watchCommit(method, p) ||
+      (profiled(method) && this.worlds.foreign) ||
+      this.worlds.hides(p)
+    )
+      return [];
+    if (this.frameProtected(this.eventFrame(p))) {
+      if (id) {
+        this.requestOwners.set(id, true);
+        this.requests.set(id, true);
+      }
+      return [];
     }
-    if (state === 'unresolved') {
-      this.holdUnresolved(frameId, { method, params });
-      return this.carry([]);
-    }
-    return undefined;
+    return this.finishEvent(method, p);
   }
 
   private finishEvent(method: string, params: CDPPayload): ShieldEvent[] | Promise<ShieldEvent[]> {
-    if (DISCOVERY_EVENTS.has(method)) return this.carry([]);
+    if (DISCOVERY_EVENTS.has(method)) return [];
     if (errorPageRead(method)) return this.finishRead(method, params);
-    if (!method.startsWith('Target.')) return this.carry(this.deliver({ method, params }));
-    if (isObj(params['targetInfo']) && isProtectedTargetType(params['targetInfo']['type'])) {
-      return this.carry([]);
-    }
-    return this.carry([this.redactTarget(method, params)]);
+    if (!method.startsWith('Target.')) return this.deliver({ method, params });
+    if (isObj(params['targetInfo']) && isProtectedTargetType(params['targetInfo']['type']))
+      return [];
+    return [this.redactTarget(method, params)];
   }
 
   private finishRead(method: string, params: CDPPayload): Promise<ShieldEvent[]> {
     return this.checkContent(method, params).then(
       async () => {
-        if (sealedRead(method) && !(await this.sealEvent(method, params))) return this.carry([]);
-        return this.carry(this.deliver({ method, params }));
+        if (sealedRead(method) && !(await this.sealEvent(method, params))) return [];
+        return this.deliver({ method, params });
       },
-      () => this.carry([])
+      () => []
     );
   }
 
   private initiatedByProtected(paused: CDPPayload): boolean {
     const frameId = str(paused['frameId']) ?? '';
-    const state = this.ancestorState(frameId);
-    if (this.frameProtected(frameId) || state === 'protected' || state === 'unresolved')
+    const prior = this.fetchOwners.get(str(paused['requestId']) ?? '');
+    const network = this.requestOwners.get(str(paused['networkId']) ?? '');
+    if (
+      this.frameProtected(frameId) ||
+      network === true ||
+      prior === true ||
+      (this.unplacedOwner(frameId) && network !== false && prior !== false)
+    )
       return true;
     const request = paused['request'];
     const headers = isObj(request) && isObj(request['headers']) ? request['headers'] : {};
@@ -2977,17 +3108,27 @@ export class TabShield {
     const id = str(paused['requestId']) ?? '';
     if (this.rerouted(paused, id)) return [];
     const protectedUrl = urlProtected(requestUrl(paused) ?? '');
-    const tainted = protectedUrl || this.initiatedByProtected(paused);
-    this.requests.set(id, tainted);
+    const protectedOwner = this.initiatedByProtected(paused);
+    const tainted = protectedUrl || protectedOwner;
+    this.fetchOwners.set(id, tainted);
     const networkId = str(paused['networkId']);
-    if (networkId) this.requests.set(networkId, tainted || this.requests.get(networkId) === true);
+    if (networkId) {
+      this.requestOwners.set(
+        networkId,
+        protectedOwner || this.requestOwners.get(networkId) === true
+      );
+      this.requests.set(networkId, tainted || this.requests.get(networkId) === true);
+    }
     if (protectedUrl && paused['resourceType'] === 'Document') {
       this.failedDocuments.clear();
       this.failedDocuments.set((requestUrl(paused) ?? '').split('#')[0] ?? '', true);
       this.answer('Fetch.failRequest', { requestId: id, errorReason: 'BlockedByClient' });
       return [];
     }
-    if (headersNameProtected(paused['responseHeaders'], requestUrl(paused))) {
+    if (
+      (networkId && this.requests.get(networkId) === true) ||
+      headersNameProtected(paused['responseHeaders'], requestUrl(paused))
+    ) {
       this.namedBodies.set(id, true);
       if (networkId) this.requests.set(networkId, true);
     }
@@ -3004,7 +3145,7 @@ export class TabShield {
 
   private onAuth(event: CDPPayload): ShieldEvent[] {
     const id = str(event['requestId']) ?? '';
-    const protectedUrl = urlProtected(requestUrl(event) ?? '') || this.requests.get(id) === true;
+    const protectedUrl = urlProtected(requestUrl(event) ?? '') || this.initiatedByProtected(event);
     if (protectedUrl || this.blockedFlag || this.clientFetch?.handleAuthRequests !== true) {
       this.answer('Fetch.continueWithAuth', {
         requestId: id,
@@ -3020,6 +3161,10 @@ export class TabShield {
     this.send(method, params).catch(() => {});
   }
 
+  private unplacedOwner(frameId: string): boolean {
+    return !this.frames.has(frameId) && this.hiddenFrames.size > 0;
+  }
+
   private track(params: CDPPayload): void {
     const id = str(params['requestId']);
     const url = requestUrl(params);
@@ -3030,7 +3175,10 @@ export class TabShield {
       urlProtected(str(params['documentURL']) ?? '') ||
       urlProtected(isObj(initiator) ? (str(initiator['url']) ?? '') : '') ||
       this.frameProtected(frameId) ||
-      this.ancestorState(frameId) === 'protected';
+      (this.unplacedOwner(frameId) &&
+        inheritedDocument({ url: params['documentURL'] }) &&
+        !this.requestOwners.has(id));
+    this.requestOwners.set(id, fromProtected || this.requestOwners.get(id) === true);
     const tainted = fromProtected || urlProtected(url) || this.requests.get(id) === true;
     this.requests.set(id, tainted);
   }
@@ -3101,63 +3249,29 @@ export class TabShield {
     return false;
   }
 
-  private rememberCommit(frame: CDPPayload): {
-    id: string;
-    url: string;
-    origin: string;
-    state: 'clear' | 'protected' | 'unresolved';
-  } {
-    const url = `${str(frame['url']) ?? ''}${str(frame['urlFragment']) ?? ''}`;
-    const origin = str(frame['securityOrigin']) ?? '';
-    const id = str(frame['id']) ?? '';
-    const parentId = str(frame['parentId']) ?? '';
-    if (id) this.frames.set(id, [url, origin]);
-    if (id && parentId) this.frameParents.set(id, parentId);
-    else if (id) this.frameParents.delete(id);
-    if (id) this.uncertainFrames.delete(id);
-    this.hasUncertain = this.uncertainFrames.size > 0;
-    if (urlProtected(url) || urlProtected(origin)) this.sawProtected = true;
-    return { id, url, origin, state: id ? this.ancestorState(id) : 'clear' };
-  }
-
-  private finishCommit(id: string, hide: boolean): boolean {
-    if (id) this.settleUnresolved(id);
-    this.flushUnresolved();
-    return hide;
-  }
-
   private commitNavigated(frame: CDPPayload): boolean {
-    const { id, url, origin, state } = this.rememberCommit(frame);
+    const id = str(frame['id']) ?? '';
+    const url = str(frame['url']) ?? '';
+    const origin = str(frame['securityOrigin']) ?? '';
+    if (id) this.frames.set(id, [url, origin]);
+    const hidden =
+      urlProtected(url) ||
+      urlProtected(origin) ||
+      errorUrlProtected(frame['unreachableUrl']) ||
+      missingInheritedOrigin(frame);
     if (frame['parentId'] === undefined) {
       if (id) this.mainFrameId = id;
-      this.documents.frame(frame);
       this.rootUnreachable = url.startsWith('chrome-error:')
         ? (str(frame['unreachableUrl']) ?? '')
         : '';
-      if (urlProtected(url) || urlProtected(origin)) this.block();
-      return this.finishCommit(id, false);
+      if (urlProtected(url) || urlProtected(origin) || missingInheritedOrigin(frame)) this.block();
+      return hidden;
     }
-    if (id && this.attachDropped.has(id)) {
-      this.hiddenFrames.set(id, true);
-      return this.finishCommit(id, true);
+    if (id) {
+      if (hidden) this.hiddenFrames.set(id, true);
+      else this.hiddenFrames.delete(id);
     }
-    if (id && (extensionOrigin(url) || extensionOrigin(origin))) {
-      this.hiddenFrames.set(id, true);
-      this.sawProtected = true;
-      return this.finishCommit(id, true);
-    }
-    const hidden =
-      state === 'protected' || this.frameProtected(id) || urlProtected(url) || urlProtected(origin);
-    if (hidden) {
-      if (id) this.hiddenFrames.set(id, true);
-      this.sawProtected = true;
-      return this.finishCommit(id, true);
-    }
-    if (state === 'unresolved') {
-      if (id) this.holdUnresolved(id, { method: 'Page.frameNavigated', params: { frame } });
-      return true;
-    }
-    return this.finishCommit(id, false);
+    return hidden;
   }
 
   private watchContext(context: CDPPayload): boolean {
@@ -3165,10 +3279,25 @@ export class TabShield {
     const aux = isObj(context['auxData']) ? context['auxData'] : {};
     const origin = str(context['origin']) ?? '';
     const frame = str(aux['frameId']);
-    const state = this.ancestorState(frame ?? '');
-    if (state === 'protected') {
-      const kind = this.worlds.kindOf(context, urlProtected) ?? 'foreign';
-      if (this.worlds.add(context, kind)) this.quietProfilers();
+    if (
+      frame &&
+      aux['isDefault'] === true &&
+      (isProtectedAboutOrigin(origin) ?? urlProtected(origin))
+    ) {
+      this.frameRevision++;
+      this.residual.delete(frame);
+      if (frame === this.mainFrameId) {
+        this.block();
+        return true;
+      }
+    }
+    if (
+      frame &&
+      this.frameProtected(frame) &&
+      !(aux['isDefault'] === true && origin && this.residual.has(frame))
+    ) {
+      if (this.worlds.add(context, this.worlds.kindOf(context, urlProtected) ?? 'foreign'))
+        this.quietProfilers();
       return true;
     }
     const learned = this.learnDefault(
@@ -3178,7 +3307,6 @@ export class TabShield {
       this.worlds.kindOf(context, urlProtected)
     );
     if (learned.blocked) return true;
-    if (state === 'unresolved' && learned.kind === undefined) return false;
     if (this.worlds.add(context, learned.kind)) this.quietProfilers();
     return learned.kind !== undefined;
   }
@@ -3195,17 +3323,12 @@ export class TabShield {
       this.frames.set(frame, [...(this.frames.get(frame) ?? []), origin]);
     }
     const child = frame !== undefined && frame !== this.mainFrameId;
-    if (child && unknownFrame({ securityOrigin: origin, url: origin })) {
-      this.uncertainFrames.set(frame, true);
-      this.hasUncertain = true;
-    }
-    if (child && (extensionOrigin(origin) || (frame && this.hiddenFrames.has(frame)))) {
+    if (child && extensionOrigin(origin)) {
       if (frame) this.hiddenFrames.set(frame, true);
       return { kind: 'foreign', blocked: false };
     }
     if (about ?? urlProtected(origin)) {
       this.block();
-      this.sawProtected = true;
       return { kind, blocked: true };
     }
     return { kind, blocked: false };
@@ -3213,18 +3336,25 @@ export class TabShield {
 
   private pruneFrames(tree: unknown): void {
     if (!isObj(tree) || !Array.isArray(tree['childFrames'])) return;
-    const kept = tree['childFrames'].filter((node: unknown) => {
-      const frame = isObj(node) && isObj(node['frame']) ? node['frame'] : {};
-      const id = str(frame['id']) ?? '';
+    tree['childFrames'] = tree['childFrames'].flatMap((node: unknown) => {
+      if (!isObj(node) || !isObj(node['frame'])) return [];
+      const frame = node['frame'];
+      const id = str(frame['id']);
       const hidden = this.frameHidden(frame);
-      if (hidden && id) {
-        this.hiddenFrames.set(id, true);
-        this.sawProtected = true;
+      if (hidden && id) this.hiddenFrames.set(id, true);
+      this.pruneFrames(node);
+      if (!hidden) {
+        if (this.frameProtected(str(frame['parentId']) ?? '')) {
+          const visible = { ...frame };
+          delete visible['parentId'];
+          return [{ ...node, frame: visible }];
+        }
+        return [node];
       }
-      return !hidden;
+      const children = node['childFrames'];
+      if (!Array.isArray(children) || !children.length) return [];
+      return [{ frame: { url: nameSeedOrigin(frame) }, childFrames: children }];
     });
-    tree['childFrames'] = kept;
-    for (const node of kept) this.pruneFrames(node);
   }
 
   private eventFrame(params: CDPPayload): string {
@@ -3243,138 +3373,15 @@ export class TabShield {
   private onAttached(params: CDPPayload): ShieldEvent[] {
     const id = str(params['frameId']) ?? '';
     const parent = str(params['parentFrameId']) ?? '';
-    if (id && parent) this.frameParents.set(id, parent);
-    else if (id) this.frameParents.delete(id);
-    if (id && this.frameProtected(id)) this.sawProtected = true;
-    const state = this.ancestorState(id);
-    if (!id || this.frameProtected(id) || state === 'protected') {
-      if (id) this.settleUnresolved(id);
-      this.flushUnresolved();
-      return this.carry([]);
+    if (!id) return [];
+    if (!this.frames.has(id) && (this.frames.has(parent) || this.frameProtected(parent))) {
+      this.frames.set(id, []);
+      if (this.frameProtected(parent)) this.hiddenFrames.set(id, true);
     }
-    if (state === 'unresolved') {
-      this.settleUnresolved(id);
-      this.holdUnresolved(id, { method: 'Page.frameAttached', params });
-      return this.carry([]);
-    }
-    this.settleUnresolved(id);
-    this.flushUnresolved();
-    return this.carry([{ method: 'Page.frameAttached', params }]);
-  }
-
-  private parentUnresolved(): boolean {
-    return (
-      this.sawProtected ||
-      this.pendingFrames.size > 0 ||
-      this.startedFrames.size > 0 ||
-      this.hasUncertain
-    );
-  }
-
-  private ancestorState(frameId: string): 'clear' | 'protected' | 'unresolved' {
-    if (!frameId || frameId === this.mainFrameId) return 'clear';
-    if (!this.frameParents.has(frameId)) return this.parentUnresolved() ? 'unresolved' : 'clear';
-    return this.walkAncestors(this.frameParents.get(frameId) ?? '', new Set([frameId]));
-  }
-
-  private walkAncestors(parentId: string, seen: Set<string>): 'clear' | 'protected' | 'unresolved' {
-    for (let depth = 0; parentId && depth < 8; depth += 1) {
-      if (seen.has(parentId)) return 'protected';
-      seen.add(parentId);
-      if (this.frameProtected(parentId)) return 'protected';
-      const next = this.frameParents.get(parentId) ?? '';
-      if (parentId === this.mainFrameId) return 'clear';
-      if (!next && this.frames.get(parentId) && !this.frameProtected(parentId)) return 'clear';
-      if (!next) return this.parentUnresolved() ? 'unresolved' : 'clear';
-      parentId = next;
-    }
-    return parentId ? 'protected' : 'clear';
-  }
-
-  private expiredUnresolved(at: number | undefined): boolean {
-    return typeof at === 'number' && Date.now() - at > UNRESOLVED_MS;
-  }
-
-  private dropHeld(event: ShieldEvent, frameId = ''): void {
-    const id = str(event.params?.['requestId']);
-    if (id) this.requests.set(id, true);
-    if (frameId && event.method === 'Page.frameAttached') this.attachDropped.add(frameId);
-    if (event.method === 'Runtime.executionContextCreated' && isObj(event.params?.['context'])) {
-      if (this.worlds.add(event.params['context'], 'foreign')) this.quietProfilers();
-    }
-  }
-
-  private releaseHeld(event: ShieldEvent): void {
-    if (event.method === 'Runtime.executionContextCreated' && isObj(event.params?.['context'])) {
-      if (this.watchContext(event.params['context'])) return;
-    }
-    this.carried.push(...this.deliver({ method: event.method, params: event.params }));
-  }
-
-  private holdUnresolved(frameId: string, event: ShieldEvent): void {
-    if (!frameId) return;
-    const held = this.unresolved.get(frameId) ?? [];
-    held.push({ ...event, at: Date.now() });
-    while (held.length > UNRESOLVED_EVENT_CAP) {
-      const dropped = held.shift();
-      if (dropped) this.dropHeld(dropped, frameId);
-    }
-    this.unresolved.set(frameId, held);
-    while (this.unresolved.size > UNRESOLVED_FRAME_CAP) {
-      const oldest = this.unresolved.keys().next().value;
-      if (oldest === undefined) break;
-      const dropped = this.unresolved.get(oldest) ?? [];
-      this.unresolved.delete(oldest);
-      for (const item of dropped) this.dropHeld(item, oldest);
-    }
-  }
-
-  private settleUnresolved(frameId: string): void {
-    const held = this.unresolved.get(frameId);
-    if (!held) return;
-    const state = this.ancestorState(frameId);
-    if (state === 'unresolved') {
-      const kept: ShieldEvent[] = [];
-      for (const event of held) {
-        if (this.expiredUnresolved(event.at)) this.dropHeld(event, frameId);
-        else kept.push({ ...event, at: event.at ?? Date.now() });
-      }
-      if (kept.length === 0) this.unresolved.delete(frameId);
-      else this.unresolved.set(frameId, kept);
-      return;
-    }
-    this.unresolved.delete(frameId);
-    const drop =
-      state === 'protected' || this.frameProtected(frameId) || this.attachDropped.has(frameId);
-    for (const event of held) {
-      if (drop || this.expiredUnresolved(event.at)) this.dropHeld(event, frameId);
-      else this.releaseHeld(event);
-    }
-  }
-
-  private flushUnresolved(): void {
-    for (const frameId of [...this.unresolved.keys()]) {
-      this.settleUnresolved(frameId);
-    }
-  }
-
-  private carry(events: ShieldEvent[]): ShieldEvent[] {
-    const extra = this.carried;
-    this.carried = [];
-    return extra.length === 0 ? events : [...events, ...extra];
-  }
-
-  private rememberParents(tree: unknown, parentId = ''): void {
-    if (!isObj(tree)) return;
-    const frame = isObj(tree['frame']) ? tree['frame'] : {};
-    const id = str(frame['id']) ?? '';
-    if (id && parentId) this.frameParents.set(id, parentId);
-    const named = `${str(frame['url']) ?? ''}${str(frame['urlFragment']) ?? ''}`;
-    const originNamed = str(frame['securityOrigin']) ?? '';
-    if (id && (urlProtected(named) || urlProtected(originNamed))) this.sawProtected = true;
-    const children = tree['childFrames'];
-    if (!Array.isArray(children)) return;
-    for (const child of children) this.rememberParents(child, id || parentId);
+    if (this.frameProtected(id)) return [];
+    const out = { ...params };
+    if (this.frameProtected(parent)) delete out['parentFrameId'];
+    return [{ method: 'Page.frameAttached', params: out }];
   }
 
   private quietProfilers(): void {
@@ -3397,6 +3404,11 @@ export class TabShield {
     if (!from || urlProtected(from) || !urlProtected(requestUrl(params) ?? '')) return false;
     this.requests.set(id, true);
     this.held.delete(id);
+    if (
+      this.unplacedOwner(str(params['frameId']) ?? '') &&
+      inheritedDocument({ url: params['documentURL'] })
+    )
+      return false;
     if (this.hops.get(id) !== 'done') this.hops.set(id, hopOf(redirect as CDPPayload));
     stripSetCookie(redirect as CDPPayload);
     stripCookie((redirect as CDPPayload)['requestHeaders']);
@@ -3410,7 +3422,7 @@ export class TabShield {
     if (typeof status !== 'number' || !REDIRECTS.has(status)) return false;
     const awaited = hopMatches(this.hops.get(id), params);
     const named = responseNamesProtected('Network.responseReceivedExtraInfo', params);
-    if (this.requests.get(id) === true ? !awaited : !named) return false;
+    if (this.requests.get(id) !== false ? !awaited : !named) return false;
     this.hops.set(id, 'done');
     this.requests.set(id, true);
     stripProtectedAssociated(params);
@@ -3460,6 +3472,16 @@ export class TabShield {
       this.documents.event(params, this.mainFrameId);
     }
     this.worlds.learn(params);
+    const frame = params['frame'];
+    if (
+      event.method === 'Page.frameNavigated' &&
+      isObj(frame) &&
+      this.frameProtected(str(frame['parentId']) ?? '')
+    ) {
+      const visible = { ...frame };
+      delete visible['parentId'];
+      return [{ ...event, params: { ...params, frame: visible } }, ...released];
+    }
     return [event, ...released];
   }
 }

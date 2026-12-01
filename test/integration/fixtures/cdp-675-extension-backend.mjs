@@ -49,6 +49,8 @@ export async function backend() {
       ],
       onCreatedNavigationTarget: event(),
       onCommitted: event(),
+      onDOMContentLoaded: event(),
+      onCompleted: event(),
     },
     debugger: {
       onEvent: event(),

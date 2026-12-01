@@ -343,7 +343,7 @@ for (const transport of transports) {
   });
 
   for (const opaque of [false, true]) {
-    test(`${transport} ${opaque ? 'opaque' : 'same-origin'} sandboxed about:blank iframes still attach and ${opaque ? 'seal realm reads' : 'answer'}`, async (t) => {
+    test(`${transport} ${opaque ? 'opaque' : 'same-origin'} sandboxed about:blank iframes still attach and answer`, async (t) => {
       const page = await client(t, transport);
       const url = 'https://ordinary.test/doc?n=sandboxed-children';
       const run = await page.evaluate(
@@ -376,8 +376,7 @@ for (const transport of transports) {
       );
       assert.equal(run.made, 2, JSON.stringify(run));
       assert.equal(typeof run.again.result?.sessionId, 'string', JSON.stringify(run));
-      if (opaque) assert.equal(run.reply.error, refused, JSON.stringify(run));
-      else assert.equal(run.reply, 2, JSON.stringify(run));
+      assert.equal(run.reply, 2, JSON.stringify(run));
     });
   }
 }

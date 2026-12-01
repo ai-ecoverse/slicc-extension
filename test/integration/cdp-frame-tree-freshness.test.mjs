@@ -32,6 +32,145 @@ const unplaced = () => ({
   },
 });
 
+test('popup titles are sampled from the guarded document, never inferred from the opener tab', async (t) => {
+  const f = await backend();
+  t.after(f.close);
+  const page = { id: 11, openerTabId: 10, url: 'about:blank', title: 'unverified' };
+  f.api.tabs.query = async () => [page];
+  f.api.tabs.get = async (id) => (id === page.id ? page : { id, url: 'https://ordinary.test' });
+  let securityOrigin = '://',
+    principal = 'https://ordinary.test';
+  f.connection.frameOf = async () => ({
+    id: 'root',
+    loaderId: 'sample',
+    url: 'about:blank',
+    securityOrigin,
+  });
+  f.connection.readWorld = async () => [principal, 'verified title'];
+  const list = async () => (await f.connection.targets()).targetInfos[0];
+  assert.equal((await list()).title, 'verified title');
+  principal = 'https://vault.sliccy.ai';
+  assert.notEqual((await list()).title, 'verified title');
+  securityOrigin = principal;
+  principal = 'https://ordinary.test';
+  assert.notEqual(
+    (await f.connection.targetInfo({ targetId: '11' })).targetInfo.title,
+    'verified title'
+  );
+  await f.connection.discover({ discover: true });
+  assert.ok(!JSON.stringify(f.messages.at(-1)).includes('unverified'));
+});
+
+for (const method of ['Runtime.bindingCalled', 'Runtime.consoleAPICalled']) {
+  test(
+    method + ' from a new ordinary document survives a concurrent native load notification',
+    async (t) => {
+      const f = await backend();
+      t.after(f.close);
+      await f.command('Runtime.enable');
+      await f.emit('Page.frameNavigated', { frame: root });
+      await f.emit('Runtime.executionContextCreated', {
+        context: {
+          id: 24,
+          uniqueId: 'new-default',
+          origin: root.securityOrigin,
+          auxData: { isDefault: true, frameId: root.id },
+        },
+      });
+      const send = f.api.debugger.sendCommand;
+      let reads = 0;
+      f.api.debugger.sendCommand = async (source, name, params) => {
+        const result = await send(source, name, params);
+        if (name === 'Page.getFrameTree' && ++reads === 2)
+          await f.api.webNavigation[
+            method === 'Runtime.bindingCalled' ? 'onDOMContentLoaded' : 'onCompleted'
+          ].emit({ tabId: 11, frameId: 0, documentId: 'ordinary-document' });
+        return result;
+      };
+      const params =
+        method === 'Runtime.bindingCalled'
+          ? { name: 'probeBinding', payload: 'ordinary', executionContextId: 24 }
+          : { type: 'log', args: [{ type: 'string', value: 'ordinary' }], executionContextId: 24 };
+      await f.emit(method, params);
+      assert.equal(reads, 2);
+      assert.equal(
+        f.messages.filter(
+          (event) => event.method === method && event.params.executionContextId === 24
+        ).length,
+        1
+      );
+    }
+  );
+}
+
+test('an actual native commit during a seal still withholds the in-flight event', async (t) => {
+  const f = await backend();
+  t.after(f.close);
+  await f.command('Runtime.enable');
+  const send = f.api.debugger.sendCommand;
+  let reads = 0;
+  f.api.debugger.sendCommand = async (source, method, params) => {
+    const result = await send(source, method, params);
+    if (method === 'Page.getFrameTree' && ++reads === 2)
+      await f.api.webNavigation.onCommitted.emit({
+        tabId: 11,
+        frameId: 0,
+        url: root.url,
+        documentId: 'replacement',
+      });
+    return result;
+  };
+  await f.emit('Runtime.bindingCalled', {
+    executionContextId: 1,
+    name: 'probeBinding',
+    payload: 'fixture',
+  });
+  assert.equal(f.messages.filter((e) => e.method === 'Runtime.bindingCalled').length, 0);
+});
+
+for (const newer of ['commit', 'protected context']) {
+  test(
+    'an inventory cannot replace a newer ' + newer + ' with its stale child-origin read',
+    async (t) => {
+      const f = await backend();
+      t.after(f.close);
+      const c = f.connection,
+        tab = c.tabState(11);
+      const sampled = unplaced().frameTree;
+      const child = sampled.childFrames[0].frame;
+      let settle, enter;
+      const entered = new Promise((r) => {
+        enter = r;
+      });
+      c.documentOrigin = () =>
+        new Promise((resolve) => {
+          settle = resolve;
+          enter();
+        });
+      c.frameOf = async () => child;
+      const inventory = c.indexFrames(11, tab, sampled);
+      await entered;
+      const origin = 'https://vault.sliccy.ai';
+      if (newer === 'commit')
+        await f.emit('Page.frameNavigated', {
+          frame: { ...ordinaryChild, loaderId: 'next', url: origin, securityOrigin: origin },
+        });
+      else
+        await f.emit('Runtime.executionContextCreated', {
+          context: {
+            id: 10,
+            origin,
+            uniqueId: 'vault-default',
+            auxData: { isDefault: true, frameId: 'child' },
+          },
+        });
+      settle('https://ordinary.test');
+      await inventory;
+      assert.equal(c.frameProtected(tab, 'child'), true);
+    }
+  );
+}
+
 for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
   for (const event of ['Page.frameNavigated', 'Page.frameAttached']) {
     test(`${method} sampled before ${event} cannot prune or latch a now-placed ordinary frame`, async (t) => {
@@ -39,12 +178,16 @@ for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
       t.after(fixture.close);
       const send = fixture.api.debugger.sendCommand;
       let resolve;
-      fixture.api.debugger.sendCommand = (source, name, params) =>
-        name === method
-          ? new Promise((done) => {
-              resolve = done;
-            })
-          : send(source, name, params);
+      fixture.api.debugger.sendCommand = (source, name, params) => {
+        if (name !== method) return send(source, name, params);
+        if (resolve)
+          return Promise.resolve({
+            frameTree: { frame: root, childFrames: [{ frame: ordinaryChild }] },
+          });
+        return new Promise((done) => {
+          resolve = done;
+        });
+      };
       const reading = fixture.connection.send(11, method, {});
       assert.equal(typeof resolve, 'function');
       await fixture.emit(
@@ -58,7 +201,11 @@ for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
       assert.equal(tab.frames.get('child'), false);
       resolve(unplaced());
       const result = await reading;
-      await fixture.connection.learn(11, tab, method, result);
+      if (method === 'Page.getFrameTree') {
+        await fixture.connection.learn(11, tab, method, result);
+        assert.equal(result.frameTree.childFrames[0].frame.url, ordinaryChild.url);
+      } else
+        await assert.rejects(fixture.connection.learn(11, tab, method, result), /slicc: refused:/);
       assert.equal(
         tab.frames.get('child'),
         false,
@@ -77,7 +224,9 @@ for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
     t.after(fixture.close);
     const send = fixture.api.debugger.sendCommand;
     fixture.api.debugger.sendCommand = (source, name, params) =>
-      name === method ? Promise.resolve(unplaced()) : send(source, name, params);
+      name === method || name === 'Page.getFrameTree'
+        ? Promise.resolve(unplaced())
+        : send(source, name, params);
     const tab = fixture.connection.tabState(11);
     const result = await fixture.connection.send(11, method, {});
     await fixture.connection.learn(11, tab, method, result);

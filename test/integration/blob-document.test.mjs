@@ -427,7 +427,7 @@ async function framedVerdicts(transport, rootUrl, name, t) {
   return { ...out, vault: shown.includes('vault.sliccy.ai') };
 }
 
-function walkChildren(tree, parentOrigin, { urlProtected: urlHit, originProtected, refuseOther }) {
+function walkChildren(tree, { urlProtected: urlHit, originProtected, refuseOther }) {
   const pending = Array.isArray(tree?.childFrames) ? [...tree.childFrames] : [];
   while (pending.length > 0) {
     const node = pending.pop();
@@ -439,14 +439,13 @@ function walkChildren(tree, parentOrigin, { urlProtected: urlHit, originProtecte
     if (originProtected && typeof origin === 'string' && originProtected(origin)) return true;
     const badUrl = typeof url !== 'string' || url === '';
     const badOrigin = typeof origin !== 'string';
-    if ((badUrl || badOrigin) && !(inheritsParentDocument(url) && origin === parentOrigin))
-      return true;
+    if ((badUrl || inheritsParentDocument(url)) && badOrigin) return true;
     if (Array.isArray(node?.childFrames)) pending.push(...node.childFrames);
   }
   return false;
 }
 
-function walkTreatingBlobOrdinary(tree, parentOrigin, isProtected, inherits) {
+function walkTreatingBlobOrdinary(tree, isProtected) {
   const pending = Array.isArray(tree?.childFrames) ? [...tree.childFrames] : [];
   while (pending.length > 0) {
     const node = pending.pop();
@@ -461,7 +460,7 @@ function walkTreatingBlobOrdinary(tree, parentOrigin, isProtected, inherits) {
     if (typeof origin === 'string' && isProtected(origin)) return true;
     const badUrl = typeof url !== 'string' || url === '';
     const badOrigin = typeof origin !== 'string';
-    if ((badUrl || badOrigin) && !(inherits(url) && origin === parentOrigin)) return true;
+    if ((badUrl || inheritsParentDocument(url)) && badOrigin) return true;
     if (Array.isArray(node?.childFrames)) pending.push(...node.childFrames);
   }
   return false;
@@ -469,18 +468,17 @@ function walkTreatingBlobOrdinary(tree, parentOrigin, isProtected, inherits) {
 
 function sevenWalk(kind) {
   if (kind === 'withoutOrigin') {
-    return (tree, parentOrigin) =>
-      walkChildren(tree, parentOrigin, {
+    return (tree) =>
+      walkChildren(tree, {
         urlProtected: (url) => blobChildUrlProtected(url, anyProtected),
         originProtected: undefined,
       });
   }
   if (kind === 'withoutBlob') {
-    return (tree, parentOrigin) =>
-      walkTreatingBlobOrdinary(tree, parentOrigin, anyProtected, inheritsParentDocument);
+    return (tree) => walkTreatingBlobOrdinary(tree, anyProtected);
   }
-  return (tree, parentOrigin) =>
-    walkChildren(tree, parentOrigin, {
+  return (tree) =>
+    walkChildren(tree, {
       urlProtected: (url) => blobChildUrlProtected(url, anyProtected),
       originProtected: anyProtected,
       refuseOther: (url) =>
@@ -493,18 +491,17 @@ function sevenWalk(kind) {
 
 function sixWalk(kind) {
   if (kind === 'withoutOrigin') {
-    return (tree, parentOrigin) =>
-      walkChildren(tree, parentOrigin, {
+    return (tree) =>
+      walkChildren(tree, {
         urlProtected: (url) => sixChildUrl(url),
         originProtected: undefined,
       });
   }
   if (kind === 'withoutBlob') {
-    return (tree, parentOrigin) =>
-      walkTreatingBlobOrdinary(tree, parentOrigin, sixUrlProtected, sixInherits);
+    return (tree) => walkTreatingBlobOrdinary(tree, sixUrlProtected);
   }
-  return (tree, parentOrigin) =>
-    walkChildren(tree, parentOrigin, {
+  return (tree) =>
+    walkChildren(tree, {
       urlProtected: (url) => sixChildUrl(url),
       originProtected: sixUrlProtected,
       refuseOther: (url) =>

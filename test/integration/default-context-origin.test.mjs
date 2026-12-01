@@ -210,7 +210,7 @@ function outcome(method, reply) {
   return SHAPES[method](reply.result) ? 'ANSWERED' : `UNEXPECTED ${JSON.stringify(reply.result)}`;
 }
 
-async function open(transport, { url = BLANK, child, opener } = {}) {
+async function open(transport, { url = BLANK, child, opener, reported, worldFails } = {}) {
   const published = [];
   let blocked = false;
   const events = bus();
@@ -226,12 +226,17 @@ async function open(transport, { url = BLANK, child, opener } = {}) {
   ];
   const send = async (method) => {
     if (method === 'Page.getFrameTree' || method === 'Page.getResourceTree') {
-      return { frameTree: tree(url, child) };
+      const frameTree = tree(url, child);
+      if (reported !== undefined) frameTree.frame.securityOrigin = reported;
+      return { frameTree };
     }
     if (method === 'Page.getNavigationHistory') {
       return { currentIndex: 0, entries: [{ id: 1, url, userTypedURL: url, title: '' }] };
     }
-    if (method === 'Page.createIsolatedWorld') return { executionContextId: 7 };
+    if (method === 'Page.createIsolatedWorld') {
+      if (worldFails) throw new Error('frame origin unavailable');
+      return { executionContextId: 7 };
+    }
     if (method === 'Runtime.evaluate') return { result: { type: 'string', value: 'null' } };
     return {};
   };
@@ -332,7 +337,11 @@ async function open(transport, { url = BLANK, child, opener } = {}) {
     async (tabId) => tabs.get(tabId),
     readFrames
   );
-  await shield.install();
+  try {
+    await shield.install();
+  } catch (error) {
+    return { refused: error.message };
+  }
   const command = async (method, params = {}) => {
     try {
       return { result: await shield.command(method, params, send) };
@@ -431,7 +440,6 @@ const CUT = {
   scoped: REFUSED,
   profiled: REFUSED,
 };
-const CHILD_ADMITTED = { ...ADMITTED, scoped: REFUSED };
 const HIDDEN = {
   cut: false,
   delivered: false,
@@ -486,6 +494,28 @@ for (const transport of ['seven', 'six-bridge']) {
     assert.deepEqual(wrong, []);
   });
 
+  test(`${transport}: the reported origin survives a failed world read; a protected child default context still overrides an ordinary frame`, async () => {
+    for (const [url, reported, refused] of [
+      [BLANK, VAULT, true],
+      [BLANK, '', true],
+      [BLANK, 'null', false],
+      [BLANK, ORDINARY, false],
+      [ORDINARY, '', false],
+    ]) {
+      const fixture = await open(transport, { url, reported, worldFails: true });
+      assert.equal(
+        fixture.refused,
+        refused ? REFUSED : undefined,
+        JSON.stringify({ url, reported })
+      );
+      fixture.close?.();
+    }
+    const child = await childContext(transport, VAULT);
+    assert.equal(child.delivered, false);
+    assert.equal(child.replayed, false);
+    assert.equal(child.scoped, REFUSED);
+  });
+
   test(`${transport}: a main frame's default context reporting about:blank matches the descriptor verdict for its spelling`, async () => {
     assert.deepEqual(await mainContext(transport, VAULT), CUT);
     assert.deepEqual(await mainContext(transport, BLANK), CUT);
@@ -502,9 +532,9 @@ for (const transport of ['seven', 'six-bridge']) {
   });
 
   test(`${transport}: a child frame's default context reporting about:// matches the descriptor verdict for its spelling`, async () => {
-    assert.deepEqual(await childContext(transport, '://'), CHILD_ADMITTED);
+    assert.deepEqual(await childContext(transport, '://'), ADMITTED);
     assert.deepEqual(await childContext(transport, 'about://'), {
-      ...CHILD_ADMITTED,
+      ...ADMITTED,
       delivered: false,
     });
   });

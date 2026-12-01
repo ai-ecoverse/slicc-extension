@@ -104,7 +104,7 @@ for (const [transport, opaque] of Object.keys(entry).flatMap((name) => [
   [name, false],
   [name, true],
 ])) {
-  test(`${transport} reads of a page sharing its process with a ${opaque ? 'opaque' : 'protected'} frame leave that frame out`, async (t) => {
+  test(`${transport} reads of a shared-process page ${opaque ? 'include its ordinary opaque' : 'withhold its protected'} frame`, async (t) => {
     const page = await chrome.visit(t, entry[transport]);
     await page.evaluate(install, transport, extId);
     const tag = `${transport}-${Date.now()}`;
@@ -183,26 +183,37 @@ for (const [transport, opaque] of Object.keys(entry).flatMap((name) => [
       },
       { sessionId: opened.sessionId, ids }
     );
-    for (const [name, value] of Object.entries(reads)) {
+    if (opaque) {
       assert.ok(
-        !JSON.stringify(value).includes(`frame-secret-${tag}`),
-        `${name} ${JSON.stringify(value).slice(0, 400)}`
+        reads.sheet.result?.text.includes('frame-secret-' + tag),
+        'the ordinary sandbox stylesheet is readable'
       );
-    }
-    for (const name of [
-      'evaluate',
-      'topEvaluate',
-      'lexical',
-      'properties',
-      'function',
-      'objects',
-      'matched',
-      'cssEnable',
-      'sheet',
-      'classes',
-      'media',
-    ]) {
-      assert.match(reads[name].error?.message ?? reads[name].error ?? '', /slicc: refused/, name);
+      assert.ok(
+        JSON.stringify(reads.document.result).includes('frame-secret-' + tag),
+        'the ordinary sandbox document is visible'
+      );
+    } else {
+      for (const [name, value] of Object.entries(reads)) {
+        assert.ok(
+          !JSON.stringify(value).includes(`frame-secret-${tag}`),
+          `${name} ${JSON.stringify(value).slice(0, 400)}`
+        );
+      }
+      for (const name of [
+        'evaluate',
+        'topEvaluate',
+        'lexical',
+        'properties',
+        'function',
+        'objects',
+        'matched',
+        'cssEnable',
+        'sheet',
+        'classes',
+        'media',
+      ]) {
+        assert.match(reads[name].error?.message ?? reads[name].error ?? '', /slicc: refused/, name);
+      }
     }
     const document = JSON.stringify(reads.document);
     assert.ok(document.includes(`top-${tag}`), document.slice(0, 400));

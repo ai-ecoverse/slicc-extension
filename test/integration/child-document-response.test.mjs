@@ -104,7 +104,6 @@ for (const [name, frame] of [
       unreachableUrl: 'https://vault.sliccy.ai/blocked',
     }),
   ],
-  ['unknown origin', childFrame({ url: 'data:text/html,hi', securityOrigin: 'null' })],
   ['loader mismatch', childFrame({ loaderId: 'other-loader' })],
 ]) {
   test(`held child Document response is dropped on ${name} commit`, async (t) => {
@@ -166,7 +165,7 @@ test('held child Document response is dropped when the root navigates in between
   );
 });
 
-test('held child Document response is dropped when its parent stays protected', async (t) => {
+test('held child Document response follows its own commit when its parent stays protected', async (t) => {
   const fixture = await backend();
   t.after(fixture.close);
   const tab = await pendingChild(fixture);
@@ -176,11 +175,11 @@ test('held child Document response is dropped when its parent stays protected', 
   await settle(fixture);
   assert.equal(
     events(fixture).some((message) => message.method === 'Network.responseReceived'),
-    false
+    true
   );
 });
 
-test('held child Document response is dropped when its parent is sealed', async (t) => {
+test('held child Document response follows its own commit when its parent is sealed', async (t) => {
   const fixture = await backend();
   t.after(fixture.close);
   const tab = await pendingChild(fixture);
@@ -194,12 +193,14 @@ test('held child Document response is dropped when its parent is sealed', async 
   });
   await fixture.emit('Page.frameNavigated', { frame: childFrame() });
   await settle(fixture);
-  assert.equal(
-    events(fixture).some((message) =>
-      ['Network.responseReceived', 'Network.responseReceivedExtraInfo'].includes(message.method)
-    ),
-    false
-  );
+  for (const method of ['Network.responseReceived', 'Network.responseReceivedExtraInfo'])
+    assert.equal(
+      events(fixture).filter(
+        (message) => message.method === method && message.params.requestId === REQUEST
+      ).length,
+      1,
+      method
+    );
 });
 
 test('a dropped held Document response never flushes its ExtraInfo', async (t) => {
@@ -405,7 +406,7 @@ test('held Document responses expire by time bound without delivery', async (t) 
   );
 });
 
-test('pruneFrames marks an unsettled null-origin child so a Document response is held then released', async (t) => {
+test('an opaque frame is not marked protected and its Document response needs no rescue', async (t) => {
   const fixture = await backend();
   t.after(fixture.close);
   const tab = await pendingChild(fixture);
@@ -430,13 +431,20 @@ test('pruneFrames marks an unsettled null-origin child so a Document response is
       },
     ],
   });
-  assert.equal(tab.frames.get(CHILD), true);
+  assert.notEqual(tab.frames.get(CHILD), true);
+  await fixture.emit('Network.requestWillBeSent', {
+    requestId: REQUEST,
+    frameId: CHILD,
+    type: 'Document',
+    documentURL: 'https://ordinary.test/child',
+    request: { url: 'https://ordinary.test/child' },
+  });
   await fixture.emit('Network.responseReceived', documentResponse());
   await settle(fixture);
-  assert.equal(tab.heldDocuments?.has(CHILD), true);
+  assert.notEqual(tab.heldDocuments?.has(CHILD), true);
   assert.equal(
     events(fixture).some((message) => message.method === 'Network.responseReceived'),
-    false
+    true
   );
   await fixture.emit('Page.frameNavigated', { frame: childFrame() });
   await settle(fixture);
