@@ -1931,7 +1931,7 @@ class Connection {
     const confirmed = !replying && (await this.confirmedError(tabId, raw));
     if (
       confirmed &&
-      errorContentMethod(method) &&
+      errorContentMethod(method, raw.url) &&
       !errorPageRead(method) &&
       frameContentProtected({ url: ERROR_PAGE, unreachableUrl: raw.url })
     )

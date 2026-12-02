@@ -139,17 +139,22 @@ function paused(requestId, frameId, url, type = 'Script') {
   };
 }
 
-async function open(transport, initial, worldOrigin = () => 'https://ordinary.test') {
+async function open(
+  transport,
+  initial,
+  worldOrigin = () => 'https://ordinary.test',
+  tabUrl = () => ORDINARY
+) {
   const published = [];
   const continued = [];
   let tree = initial;
   const events = bus();
-  const readTab = async () => ({ id: 1, url: ORDINARY, status: 'complete' });
+  const readTab = async () => ({ id: 1, url: tabUrl(), status: 'complete' });
   const readFrames = async () => [
     { frameId: 0, parentFrameId: -1, url: ORDINARY, errorOccurred: false },
   ];
   const send = async (method, params = {}) => {
-    if (method === 'Fetch.continueRequest' || method === 'Fetch.failRequest') {
+    if (['Fetch.continueRequest', 'Fetch.continueWithAuth', 'Fetch.failRequest'].includes(method)) {
       continued.push({ method, ...(params ?? {}) });
       return {};
     }
@@ -284,6 +289,117 @@ async function open(transport, initial, worldOrigin = () => 'https://ordinary.te
       tree = next;
     },
   };
+}
+
+const ERROR_DOCUMENT = 'chrome-error://chromewebdata/';
+const recoverySubscription = {
+  patterns: [
+    { urlPattern: '*', requestStage: 'Request' },
+    { urlPattern: '*', requestStage: 'Response' },
+  ],
+  handleAuthRequests: true,
+};
+
+async function errorCommit(fixture, failedUrl, loaderId) {
+  const tree = rootOnly();
+  tree.frame = {
+    ...tree.frame,
+    url: ERROR_DOCUMENT,
+    securityOrigin: '://',
+    unreachableUrl: failedUrl,
+    loaderId,
+  };
+  fixture.setTree(tree);
+  await fixture.emit('Page.frameNavigated', { frame: tree.frame });
+}
+
+async function checkFetchVisibility(fixture, stage, failedUrl) {
+  const cases = [
+    ['other-protected', 'https://seven.sliccy.ai/doc'],
+    ['failed', failedUrl],
+    ['ordinary', SIBLING],
+  ];
+  for (const [name, url] of cases) {
+    for (const kind of ['request', 'response', 'auth', 'document']) {
+      const id = `${stage}-${name}-${kind}`;
+      const event = kind === 'auth' ? 'Fetch.authRequired' : 'Fetch.requestPaused';
+      const params = paused(id, 'root', url, kind === 'document' ? 'Document' : 'Script');
+      if (kind === 'auth')
+        params.authChallenge = {
+          source: 'Server',
+          origin: ORDINARY,
+          scheme: 'basic',
+          realm: 'test',
+        };
+      if (kind === 'response') params.responseStatusCode = 200;
+      const start = fixture.continued.length;
+      await fixture.emit(event, params);
+      const ordinary = name === 'ordinary';
+      assert.equal(
+        fixture.hit(event, (p) => p.requestId === id),
+        ordinary,
+        id
+      );
+      const actions = fixture.continued.slice(start).filter((p) => p.requestId === id);
+      const expected =
+        kind === 'auth'
+          ? { method: 'Fetch.continueWithAuth', authChallengeResponse: { response: 'Default' } }
+          : kind === 'document'
+            ? { method: 'Fetch.failRequest', errorReason: 'BlockedByClient' }
+            : { method: 'Fetch.continueRequest' };
+      assert.deepEqual(actions, ordinary ? [] : [{ ...expected, requestId: id }], id);
+    }
+  }
+}
+
+for (const transport of ['seven', 'six-bridge']) {
+  test(`${transport}: sealed error Fetch setup keeps protected pauses and auth private across reload`, async (t) => {
+    for (const failedUrl of [VAULT, 'https://[']) {
+      let live = ORDINARY;
+      const f = await open(transport, rootOnly(), undefined, () => live);
+      t.after(f.close);
+      live = failedUrl;
+      await errorCommit(f, failedUrl, 'failed-L1');
+      assert.match(
+        String((await f.command('Runtime.evaluate', { expression: '1' })).error),
+        /slicc: refused:/
+      );
+      assert.equal((await f.command('Fetch.enable', recoverySubscription)).error, undefined);
+      await checkFetchVisibility(f, 'before-reload', failedUrl);
+      assert.equal((await f.command('Page.reload')).error, undefined);
+      await errorCommit(f, failedUrl, 'failed-L2');
+      assert.match(String((await f.command('Page.captureScreenshot')).error), /slicc: refused:/);
+      await checkFetchVisibility(f, 'after-reload', failedUrl);
+    }
+  });
+
+  test(`${transport}: a failed origin read or held sign-in does not gain Fetch setup`, async (t) => {
+    let live = ORDINARY;
+    const f = await open(
+      transport,
+      rootOnly(),
+      () => {
+        throw new Error('origin unavailable');
+      },
+      () => live
+    );
+    t.after(f.close);
+    live = 'about:blank';
+    const tree = rootOnly();
+    tree.frame = { ...tree.frame, url: live, securityOrigin: '', loaderId: 'blank-L1' };
+    f.setTree(tree);
+    await f.emit('Page.frameNavigated', { frame: tree.frame });
+    assert.match(
+      String((await f.command('Fetch.enable', recoverySubscription)).error),
+      /slicc: refused:/
+    );
+    live = VAULT + '?client_id=fixture';
+    await errorCommit(f, live, 'held-L2');
+    assert.match(
+      String((await f.command('Fetch.enable', recoverySubscription)).error),
+      /slicc: refused:/
+    );
+  });
 }
 
 async function showMid(fixture) {

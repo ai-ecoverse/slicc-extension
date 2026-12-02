@@ -15,7 +15,7 @@ declare module '*extension/guard.js' {
   };
   export function matchingFailure(tab: { url?: string }, failed: unknown): boolean;
   export function errorView(tab: ChromeTab): ChromeTab;
-  export function errorContentMethod(method: string): boolean;
+  export function errorContentMethod(method: string, failedUrl?: string): boolean;
   export function originContentMethod(method: string): boolean;
   export function nativeRootProtected(rows: unknown): boolean;
   export function initScriptPrefix(rules: unknown): string;

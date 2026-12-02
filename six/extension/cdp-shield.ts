@@ -2527,7 +2527,7 @@ export class TabShield {
     const confirmed = await this.confirmedError(tab);
     if (
       confirmed &&
-      errorContentMethod(method) &&
+      errorContentMethod(method, tab.url) &&
       !errorPageRead(method) &&
       frameContentProtected({ url: ERROR_PAGE, unreachableUrl: tab.url })
     )

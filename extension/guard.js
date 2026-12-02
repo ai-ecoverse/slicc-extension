@@ -94,8 +94,10 @@ export function originContentMethod(method) {
   );
 }
 
-export function errorContentMethod(method) {
-  return method !== 'Fetch.enable' && method !== 'Fetch.disable' && originContentMethod(method);
+export function errorContentMethod(method, failedUrl) {
+  if (method === 'Fetch.enable' || method === 'Fetch.disable')
+    return heldFailure({ unreachableUrl: failedUrl });
+  return originContentMethod(method);
 }
 
 export function nativeRootProtected(rows) {
