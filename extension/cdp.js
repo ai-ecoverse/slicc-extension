@@ -11,6 +11,7 @@ if (typeof URL.canParse !== 'function') {
 
 import { DebuggerGate, debuggerDomain, FrameWitnessMoved } from './debugger.js';
 import {
+  errorContentMethod,
   errorView,
   frameAccessProtected,
   frameContentProtected,
@@ -1267,6 +1268,7 @@ class Connection {
         frameEvents: 0,
         originRevision: 0,
         residual: new Map(),
+        placementPending: new Set(),
         debuggerChildren: new Set(),
         debuggerChildInfo: new Map(),
         debuggerRevision: 0,
@@ -1926,19 +1928,15 @@ class Connection {
       pause.owner === sessionId &&
       !pause.claimed &&
       this.state.sessions.get(sessionId)?.tabId === tabId;
+    const confirmed = !replying && (await this.confirmedError(tabId, raw));
     if (
-      !replying &&
-      originContentMethod(method) &&
+      confirmed &&
+      errorContentMethod(method) &&
       !errorPageRead(method) &&
-      (await this.confirmedError(tabId, raw)) &&
       frameContentProtected({ url: ERROR_PAGE, unreachableUrl: raw.url })
     )
       refusal();
-    const view = replying
-      ? this.view(raw)
-      : (await this.confirmedError(tabId, raw))
-        ? errorView(raw)
-        : raw;
+    const view = replying ? this.view(raw) : confirmed ? errorView(raw) : raw;
     if (this.held(tab, method, params, sessionId)) {
       try {
         return await demandTab(view);
@@ -2597,6 +2595,8 @@ class Connection {
   }
 
   watchFrame(tabId, tab, frame) {
+    if (!frame.parentId && frame.loaderId !== tab.documents.frames.get(tab.mainFrameId)?.loaderId)
+      tab.placementPending.clear();
     this.debuggerGate.rememberFrame(tab, frame);
     tab.documents.frame(frame);
     tab.pendingFrames.delete(textOf(frame.id));
@@ -2738,6 +2738,7 @@ class Connection {
       const held = tab.heldDocuments?.get(id);
       if (held) this.dropHeldDocument(tab, id, held);
       tab.residual.delete(id);
+      if (p.reason !== 'swap') tab.placementPending.delete(id);
       this.keepSwappedParent(tab, id, p.reason);
       tab.frameParents?.delete(id);
     }

@@ -42,6 +42,8 @@ async function placedChild(fixture) {
     },
     tab.frameEvents
   );
+  assert.equal(tab.placementPending.has('child'), true);
+  assert.notEqual(tab.frames.get('child'), true);
   await fixture.emit('Page.frameAttached', { frameId: 'child', parentFrameId: 'root' });
   await new Promise(setImmediate);
   fixture.api.webNavigation.getAllFrames = async () => [

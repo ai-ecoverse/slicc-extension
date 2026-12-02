@@ -238,7 +238,11 @@ for (const transport of ['seven', 'six-bridge']) {
     assert.ok(Date.now() - start >= 200);
     assert.ok(Date.now() - start < 600);
     assert.ok(f.reads() > 1);
-    assert.deepEqual(f.forwarded, transport === 'seven' ? [] : ['Page.getFrameTree']);
+    assert.deepEqual(
+      f.forwarded,
+      ['Page.getFrameTree'],
+      'only the private error-document check ran'
+    );
   });
 
   test(`${transport}: matching protected tab and commit refuse without another read`, async (t) => {
@@ -264,7 +268,11 @@ for (const transport of ['seven', 'six-bridge']) {
       return { id: 1, url: reads >= 3 ? ordinary : protectedUrl, status: 'complete' };
     });
     await assert.rejects(f.command(), /^Error: slicc: refused:/);
-    assert.deepEqual(f.forwarded, transport === 'seven' ? [] : ['Page.getFrameTree']);
+    assert.deepEqual(
+      f.forwarded,
+      ['Page.getFrameTree'],
+      'only the private error-document check ran'
+    );
   });
 
   test(`${transport}: stale protected pending url requires a fresh passing read`, async (t) => {

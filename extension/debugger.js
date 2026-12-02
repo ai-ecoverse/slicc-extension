@@ -118,15 +118,18 @@ export class DebuggerGate {
     tab.debuggerFrameBlocks ??= new Set();
     if (this.frameBlocked(frame)) tab.debuggerFrameBlocks.add(frame.id);
     else if (!tab.residual?.has(frame.id)) tab.debuggerFrameBlocks.delete(frame.id);
+    if (frame.loaderId) tab.placementPending.delete(frame.id);
+    else tab.placementPending.add(frame.id);
+  }
+
+  placementIds(tab) {
+    const ids = new Set(tab.placementPending);
+    for (const [id, hidden] of tab.frames) if (hidden) ids.add(id);
+    return [...ids].sort();
   }
 
   frameMarks(tab) {
-    return JSON.stringify(
-      [...tab.frames]
-        .filter(([, hidden]) => hidden)
-        .map(([id]) => id)
-        .sort()
-    );
+    return JSON.stringify(this.placementIds(tab));
   }
 
   childKey(tab) {
@@ -155,7 +158,7 @@ export class DebuggerGate {
   childrenPlaced(tabId, frameEvents) {
     const tab = this.connection.tabState(tabId);
     if (!tab) return false;
-    if (!tab.debuggerChildren.size && ![...tab.frames.values()].some(Boolean)) return true;
+    if (!tab.debuggerChildren.size && !this.placementIds(tab).length) return true;
     const placed = this.placements.get(tabId);
     return Boolean(
       placed &&
@@ -171,12 +174,13 @@ export class DebuggerGate {
   async placeChildren(tabId) {
     const c = this.connection;
     const tab = c.tabState(tabId);
-    if (!tab.debuggerChildren.size && ![...tab.frames.values()].some(Boolean)) return;
+    if (!tab.debuggerChildren.size && !this.placementIds(tab).length) return;
     if (!this.knownChildren(tab)) refused();
     const revision = tab.debuggerRevision;
     const marks = this.frameMarks(tab);
     const children = this.childKey(tab);
     const list = await bounded(c.frames(tabId));
+    const placedIds = new Set([...list.localFrames, ...list.remoteOwners.map((o) => o.frameId)]);
     if (
       c.tabState(tabId) !== tab ||
       tab.debuggerRevision !== revision ||
@@ -186,7 +190,7 @@ export class DebuggerGate {
       list.rootFrameId !== tab.mainFrameId ||
       list.rootLoaderId !== tab.documents.frames.get(tab.mainFrameId)?.loaderId ||
       list.remoteOwners.length >= list.frames.length ||
-      [...tab.frames.values()].filter(Boolean).length >= list.frames.length ||
+      this.placementIds(tab).some((id) => !placedIds.has(id)) ||
       [...tab.debuggerChildren].filter((id) => tab.debuggerChildInfo.get(id)?.type === 'iframe')
         .length >= list.frames.length ||
       list.frames.some((frame) => this.frameBlocked(frame)) ||
@@ -906,11 +910,7 @@ export class DebuggerGate {
       if (state.suspension) clearTimeout(state.suspension.timer);
       state.suspension = null;
     }
-    if (
-      state.suspension ||
-      ([...tab.frames.values()].some(Boolean) && !this.childrenPlaced(tabId)) ||
-      !this.knownChildren(tab)
-    )
+    if (state.suspension || !this.childrenPlaced(tabId) || !this.knownChildren(tab))
       this.suspend(tabId, state);
     if (holding && this.current(tabId, state)) {
       this.releasePauseSlot(state, state.pause, 'holding');

@@ -650,7 +650,6 @@ test('strict script-src permits plain init scripts only in ordinary pages, in bo
   const { protectedRules } = await import('../../extension/protected-rules.js');
   const driver = await chrome.visit(t, entry.seven);
   const tab = await driver.tab();
-  t.after(() => tab.close());
   for (const worldName of ['', 'strict-world']) {
     const attribute = JSON.stringify('data-' + (worldName || 'main'));
     const source =

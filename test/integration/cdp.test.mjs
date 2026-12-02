@@ -820,7 +820,7 @@ test('an about:blank document on the extension origin is refused at attach, afte
   cdp.close();
 });
 
-test('attach fails closed when the frame tree or the main-frame origin cannot be read, after a control', async () => {
+test('a missing tree refuses attach; a failed main-frame origin read permits attach but not content', async () => {
   const cases = [
     ['control', () => Promise.resolve(plainTree), true],
     [
@@ -838,12 +838,12 @@ test('attach fails closed when the frame tree or the main-frame origin cannot be
     ['hangs', () => new Promise(() => undefined), false, UNANSWERED],
     ['empty', () => Promise.resolve({}), false],
     [
-      'blank without origin',
+      'failed origin read',
       () =>
         Promise.resolve({
           frameTree: { frame: { id: 'MAIN', url: 'about:blank', securityOrigin: '' } },
         }),
-      false,
+      true,
     ],
   ];
   for (const [label, tree, attaches, why = refused] of cases) {
@@ -862,6 +862,15 @@ test('attach fails closed when the frame tree or the main-frame origin cannot be
     if (attaches) {
       assert.deepEqual(answer.result, { sessionId: '8' }, label);
       assert.deepEqual(api.detached, [], label);
+      if (label === 'failed origin read') {
+        const read = await command(cdp, connection, {
+          id: 2,
+          method: 'Runtime.evaluate',
+          params: { expression: '1' },
+          sessionId: '8',
+        });
+        assert.equal(read.error, refused);
+      }
     } else {
       assert.equal(answer.error, why, label);
       assert.deepEqual(api.detached, [8], label);

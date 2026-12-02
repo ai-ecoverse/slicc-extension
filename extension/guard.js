@@ -94,6 +94,10 @@ export function originContentMethod(method) {
   );
 }
 
+export function errorContentMethod(method) {
+  return method !== 'Fetch.enable' && method !== 'Fetch.disable' && originContentMethod(method);
+}
+
 export function nativeRootProtected(rows) {
   return (
     Array.isArray(rows) &&

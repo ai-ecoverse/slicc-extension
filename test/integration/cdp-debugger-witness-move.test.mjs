@@ -20,7 +20,8 @@ async function movingProof(t, outcome = 'ordinary', moveAt = 1) {
     revision: tab.frameEvents,
     rootFrameId: 'root',
     rootLoaderId: 'ordinary-document',
-    remoteOwners: ['child'],
+    localFrames: ['root'],
+    remoteOwners: [{ frameId: 'child', backendNodeId: 10 }],
     frames: [{ url: 'https://ordinary.test/' }, { url: 'https://other.test/' }],
   });
   await gate.placeChildren(11);

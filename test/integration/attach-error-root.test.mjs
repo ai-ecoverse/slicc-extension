@@ -204,7 +204,10 @@ async function sevenAttach(reads, opts = {}) {
 
 async function sixAttach(reads, opts = {}) {
   const previous = chrome.webNavigation.getAllFrames;
+  const previousFrame = chrome.webNavigation.getFrame;
   chrome.webNavigation.getAllFrames = async () => nativeRoot(opts);
+  chrome.webNavigation.getFrame = async ({ frameId }) =>
+    nativeRoot(opts).find((row) => row.frameId === frameId) ?? null;
   six.__clearTabShieldsForTest();
   six.__clearWelcomedLeaderPortsForTest();
   let n = 0;
@@ -333,6 +336,7 @@ async function sixAttach(reads, opts = {}) {
   for (const f of listeners.disc) f();
   six.__clearTabShieldsForTest();
   chrome.webNavigation.getAllFrames = previous;
+  chrome.webNavigation.getFrame = previousFrame;
   return out;
 }
 

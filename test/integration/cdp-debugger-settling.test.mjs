@@ -13,13 +13,14 @@ async function provisional(t) {
     childFrames: [{ frame: { id: 'child', url: '', securityOrigin: '' } }],
   };
   fixture.connection.pruneFrames(tab, tree, tab.frameEvents);
-  assert.equal(tab.frames.get('child'), true);
-  assert.equal(tree.childFrames.length, 0);
+  assert.notEqual(tab.frames.get('child'), true, 'no origin read was attempted');
+  assert.equal(tab.placementPending.has('child'), true);
+  assert.equal(tree.childFrames.length, 1);
   await fixture.emit('Page.frameAttached', { frameId: 'child', parentFrameId: 'root' });
   return { fixture, tab, state };
 }
 
-test('675 extension provisional hidden child suspends the existing holder without disabling it', async (t) => {
+test('675 extension unplaced child suspends the existing holder without disabling it', async (t) => {
   const { fixture, state } = await provisional(t);
   const gate = fixture.connection.debuggerGate;
   assert.equal(gate.states.get(11), state);
@@ -61,7 +62,8 @@ test('675 extension complete same-generation ordinary placement lifts suspension
   assert.equal(gate.states.get(11), state);
   assert.equal(state.suspension, null);
   assert.equal(gate.current(11, state), true);
-  assert.equal(tab.frames.get('child'), true);
+  assert.notEqual(tab.frames.get('child'), true);
+  assert.ok(gate.childrenPlaced(11));
   await fixture.emit('Debugger.scriptParsed', {
     scriptId: 'root-after-placement',
     executionContextId: 1,

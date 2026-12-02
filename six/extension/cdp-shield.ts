@@ -1,5 +1,6 @@
 import type { CDPPayload } from '@slicc/shared-ts';
 import {
+  errorContentMethod,
   errorView,
   frameAccessProtected,
   frameContentProtected,
@@ -2526,7 +2527,7 @@ export class TabShield {
     const confirmed = await this.confirmedError(tab);
     if (
       confirmed &&
-      originContentMethod(method) &&
+      errorContentMethod(method) &&
       !errorPageRead(method) &&
       frameContentProtected({ url: ERROR_PAGE, unreachableUrl: tab.url })
     )
