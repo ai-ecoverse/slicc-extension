@@ -637,12 +637,12 @@ test('tree-only: a chrome-error root with a sign-in callback unreachable url sta
   await stale(fixture, tab);
 });
 
-test('tree-only: a chrome-error root with a protected unreachable url is an ordinary error document', async (t) => {
+test('tree-only: a chrome-error child with a protected failed URL cannot authorize debugger placement', async (t) => {
   const { fixture, tab, trees, failInfo } = await fixtureFor(t);
   failInfo();
   trees.set('error-session', errorTree(VAULT));
   await forcingOrder(fixture, tab);
-  assert.equal(canary(tab).revision, tab.debuggerRevision);
+  await stale(fixture, tab);
 });
 
 test('tree-only: a protected document url stays stale', async (t) => {

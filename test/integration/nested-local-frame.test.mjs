@@ -328,7 +328,7 @@ for (const transport of ['seven', 'six-bridge']) {
     ['sandboxed srcdoc', SRCDOC, 'null', false],
     ['opaque data', 'data:text/plain,fixture', 'null', false],
     ['ordinary error', 'chrome-error://chromewebdata/', '://', false],
-    ['failed protected destination', 'chrome-error://chromewebdata/', '://', false],
+    ['failed protected destination', 'chrome-error://chromewebdata/', '://', true],
   ]) {
     test(`${transport}: ${label} in a vault frame follows its own security origin`, async (t) => {
       const f = await open(transport, rootOnly());
@@ -387,6 +387,10 @@ for (const transport of ['seven', 'six-bridge']) {
       }
       for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
         const reply = await f.command(method);
+        if (label === 'failed protected destination') {
+          assert.match(String(reply.error), /slicc: refused:/);
+          continue;
+        }
         assert.equal(reply.error, undefined, method);
         const mid = reply.result.frameTree.childFrames[0];
         if (hidden) assert.equal(mid, undefined);
@@ -400,7 +404,7 @@ for (const transport of ['seven', 'six-bridge']) {
           assert.deepEqual(Object.keys(mid).sort(), ['childFrames', 'frame']);
           assert.deepEqual(
             mid.childFrames.map((n) => n.frame.name),
-            [label === 'failed protected destination' ? undefined : 'iframe label']
+            ['iframe label']
           );
         }
       }
@@ -435,7 +439,7 @@ for (const transport of ['seven', 'six-bridge']) {
         child.frame.loaderId = 'unreadable';
         f.setTree(tree);
         await f.emit('Page.frameNavigated', { frame: child.frame });
-        assert.ok((await f.command('Page.createIsolatedWorld', { frameId: 'live' })).result);
+        assert.ok((await f.command('Page.createIsolatedWorld', { frameId: 'live' })).error);
         origin = 'https://ordinary.test';
         const seen = await f.command('Page.getFrameTree');
         assert.equal(seen.result.frameTree.childFrames[0].frame.securityOrigin, origin);

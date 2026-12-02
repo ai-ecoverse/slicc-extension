@@ -1,4 +1,4 @@
-import { guard as engine, frameProtected } from './guard.js';
+import { guard as engine, frameContentProtected, frameProtected } from './guard.js';
 
 export { initScriptPrefix } from './guard.js';
 
@@ -1046,12 +1046,12 @@ export function binaryHeadersNameProtected(binary, isProtected) {
   }
 }
 
-export function treeNamesProtected(tree, isProtected, errorOnly = false) {
+export function treeNamesProtected(tree, errorOnly = false) {
   const pending = [tree];
   while (pending.length > 0) {
     const node = pending.pop();
     const frame = node?.frame;
-    if (frame && (!errorOnly || frame.unreachableUrl) && frameProtected(frame)) return true;
+    if (frame && (!errorOnly || frame.unreachableUrl) && frameContentProtected(frame)) return true;
     if (Array.isArray(node?.childFrames)) pending.push(...node.childFrames);
   }
   return false;
@@ -1941,12 +1941,12 @@ export function blobChildUrlProtected(url, isProtected) {
   return isProtected(url);
 }
 
-export function blobTreeProtected(tree) {
+export function blobTreeProtected(tree, withheld) {
   const pending = Array.isArray(tree?.childFrames) ? [...tree.childFrames] : [];
   while (pending.length > 0) {
     const node = pending.pop();
     const frame = node?.frame;
-    if (frameProtected(frame ?? {})) return true;
+    if (frame && (withheld?.(frame) || frameContentProtected(frame))) return true;
     if (Array.isArray(node?.childFrames)) pending.push(...node.childFrames);
   }
   return false;

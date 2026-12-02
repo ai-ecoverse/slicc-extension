@@ -13,8 +13,13 @@ declare module '*extension/guard.js' {
     storageKey(key: string): boolean;
     refusal(key: string): string;
   };
+  export function matchingFailure(tab: { url?: string }, failed: unknown): boolean;
+  export function errorView(tab: ChromeTab): ChromeTab;
+  export function originContentMethod(method: string): boolean;
   export function nativeRootProtected(rows: unknown): boolean;
   export function initScriptPrefix(rules: unknown): string;
+  export function frameAccessProtected(frame: Frame): boolean;
+  export function frameContentProtected(frame: Frame): boolean;
   export function frameProtected(frame: Frame, contextOrigin?: string): boolean;
   export function heldFailure(frame: Frame): boolean;
 }

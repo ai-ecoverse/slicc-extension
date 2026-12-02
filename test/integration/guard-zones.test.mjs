@@ -395,7 +395,14 @@ function verdict(reply) {
 function runsInit(source, host) {
   const origin = `https://${host}`;
   const location = { href: origin, protocol: 'https:', hostname: host };
-  const context = { location, self: { origin, location }, document: { domain: host }, URL, Error };
+  const context = {
+    location,
+    self: { origin, location },
+    document: { domain: host },
+    URL,
+    Error,
+    WebAssembly: undefined,
+  };
   context.window = context;
   let error = null;
   try {

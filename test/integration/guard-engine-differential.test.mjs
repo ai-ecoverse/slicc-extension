@@ -3,11 +3,17 @@ import { test } from 'node:test';
 import { engine } from '@ai-ecoverse/slicc-browsers/engine';
 import vectors from '@ai-ecoverse/slicc-browsers/protected.json' with { type: 'json' };
 import baseline from 'guard-baseline' with { type: 'json' };
+import { frameAccessProtected, frameContentProtected } from '../../extension/guard.js';
 import { protectedOrigins, strictGuard } from './fixtures/legacy-guard.mjs';
 
 const rules = baseline.protectedOrigins;
 const old = strictGuard(protectedOrigins(rules, vectors.origins), rules);
 const current = engine({ extraOrigins: vectors.origins });
+const inherited = (url) => !url || /^about:(?:blank|srcdoc)(?:[?#]|$)/i.test(url);
+const foreign = (origin) =>
+  ['chrome-extension:', 'moz-extension:', 'safari-web-extension:', 'ms-browser-extension:'].some(
+    (s) => origin?.toLowerCase().startsWith(s)
+  );
 const strictExternal = 'opaque://exa%20mple.other.test/';
 const urls = [
   strictExternal,
@@ -72,22 +78,36 @@ test('old and engine target, cookie and partition decisions', () => {
     assert.equal(after, row.protected, JSON.stringify(row));
   }
   for (const row of vectors.frames) {
-    const before =
-      legacyURL(row.url) ||
-      old.target({ url: '', type: row.type }) ||
-      legacyURL(row.securityOrigin ?? '') ||
-      legacyURL(row.unreachableURL ?? '');
-    const after = current.frameClass(row);
+    const failed = row.unreachableURL ?? row.unreachableUrl;
     const confirmedError =
       row.url === rules.errorPage.url ||
-      (row.documentURL === rules.errorPage.url && (!row.url || row.url === row.unreachableURL));
+      (row.documentURL === rules.errorPage.url && (!row.url || row.url === failed));
+    const own = legacyURL(row.securityOrigin ?? '') || old.target({ url: '', type: row.type });
+    const context = row.contextOrigin?.toLowerCase().startsWith('about:')
+      ? old.target({ url: 'about:blank', contextOrigin: row.contextOrigin })
+      : legacyURL(row.contextOrigin ?? '');
+    const before =
+      own ||
+      context ||
+      foreign(row.url) ||
+      foreign(row.securityOrigin) ||
+      legacyURL(row.url) ||
+      legacyURL(failed ?? '');
+    const after = current.frameClass(row);
     const reason =
-      before && !after.protected && confirmedError
-        ? 'own origin: a confirmed error document did not load the protected failed URL'
-        : !before &&
-          row.contextOrigin &&
-          current.url(row.contextOrigin) &&
-          'own origin: reported realm or worker owner';
+      before &&
+      !after.protected &&
+      !own &&
+      confirmedError &&
+      legacyURL(failed ?? '') &&
+      !current.unparseable(failed)
+        ? 'own origin: recovery of a confirmed error document, never content authorization'
+        : row.contextOrigin?.toLowerCase().startsWith('about:') && !own && !legacyURL(row.url)
+          ? 'own origin: about: is a URL, not a reported security origin'
+          : !before &&
+            row.contextOrigin &&
+            current.url(row.contextOrigin) &&
+            'own origin: reported realm or worker owner';
     compare(before, after.protected, reason, row);
     assert.equal(after.protected, row.protected, JSON.stringify(row));
     if (row.role) assert.equal(after.role, row.role, JSON.stringify(row));
@@ -121,6 +141,66 @@ test('isolated worlds currently recognised as extension worlds remain classified
     assert.equal(current.foreignWorld(origin), true, origin);
     assert.equal(current.extensionFrame(origin), scheme === 'chrome-extension', origin);
   }
+});
+
+test('the old frame withholding rule and the explicit origin-read outcome are compared separately', () => {
+  for (const url of ['', 'about:blank', 'about:srcdoc'])
+    for (const read of ['failed', 'empty', 'none', 'protected']) {
+      const origin = read === 'protected' ? 'https://vault.sliccy.ai' : '';
+      const before = (inherited(url) && !origin) || legacyURL(origin);
+      const after = frameContentProtected({ url, securityOrigin: origin, originRead: read });
+      compare(
+        before,
+        after,
+        read === 'none' || read === 'empty'
+          ? 'Lars: no read attempted or a successful empty read is ordinary'
+          : false,
+        { url, read }
+      );
+      assert.equal(after, read === 'failed' || read === 'protected');
+    }
+  for (const scheme of [
+    'chrome-extension',
+    'moz-extension',
+    'ms-browser-extension',
+    'safari-web-extension',
+  ]) {
+    const url = scheme + '://fixture';
+    assert.equal(foreign(url), true);
+    assert.equal(
+      frameContentProtected({ url }),
+      scheme === 'chrome-extension',
+      'only Chrome extension URLs are frame destinations in this transport'
+    );
+  }
+  for (const { origin, foreign: want, extensionFrame } of vectors.foreignWorlds) {
+    const configured = current.foreignWorld(origin);
+    compare(
+      foreign(origin),
+      configured,
+      !foreign(origin)
+        ? 'read-only protective fallback for an invalid origin'
+        : vectors.origins.some(
+            (extra) =>
+              new URL(extra).protocol === 'moz-extension:' &&
+              extra.toLowerCase().replace(/\.$/, '') === origin.toLowerCase().replace(/\.$/, '')
+          ) && 'configured own origin is not a foreign world',
+      origin
+    );
+    assert.equal(configured, want, origin);
+    assert.equal(current.extensionFrame(origin), extensionFrame, origin);
+  }
+  for (const { url, inheriting } of vectors.inheritingUrls) {
+    assert.equal(old.inheriting(url), current.inheriting(url), url);
+    assert.equal(current.inheriting(url), inheriting, url);
+  }
+  for (const { host, protected: want } of vectors.zoneHosts) {
+    assert.equal(old.zoneHost(host), current.zoneHost(host), host);
+    assert.equal(current.zoneHost(host), want, host);
+  }
+  const bad = { url: rules.errorPage.url, unreachableUrl: 'not a url' };
+  assert.equal(frameAccessProtected(bad), false);
+  assert.equal(frameContentProtected(bad), true);
 });
 
 test('only a formerly authorised https sender has the seven role', () => {

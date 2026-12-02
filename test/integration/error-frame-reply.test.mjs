@@ -179,7 +179,7 @@ test('an IMS credential origin without sign-in markers stays an unprotected erro
 test('a same-process error frame is classified from its local unreachable URL', async (t) => {
   for (const [unreachableUrl, errorProtected] of [
     [ORDINARY_FAILED, false],
-    ['https://vault.sliccy.ai/LOCAL_VAULT_CANARY', false],
+    ['https://vault.sliccy.ai/LOCAL_VAULT_CANARY', true],
   ]) {
     const fixture = await fixtureFor(t, {
       frames: [root(), native(7, ORDINARY_FAILED, true)],
@@ -200,6 +200,10 @@ const encoded = (text, rounds) => {
 };
 
 const PROTECTED = [
+  'https://vault.sliccy.ai/VAULT_URL_CANARY',
+  'http://vault.sliccy.ai/VAULT_URL_CANARY',
+  'https://vault-preview.sliccy.ai/VAULT_URL_CANARY',
+  'https://seven.sliccy.ai/os/SEVEN_URL_CANARY',
   'https://refused.test/authorize?redirect_uri=MARKER_CANARY',
   'https://refused.test/authorize?x=1#client_id=MARKER_CANARY',
   'https://refused.test/AUTH/Callback?code=MARKER_CANARY',
@@ -214,10 +218,6 @@ const PROTECTED = [
 ];
 
 const UNPROTECTED = [
-  'https://vault.sliccy.ai/VAULT_URL_CANARY',
-  'http://vault.sliccy.ai/VAULT_URL_CANARY',
-  'https://vault-preview.sliccy.ai/VAULT_URL_CANARY',
-  'https://seven.sliccy.ai/os/SEVEN_URL_CANARY',
   'about:blank',
   'about:srcdoc',
   'data:text/html,DATA_CANARY',

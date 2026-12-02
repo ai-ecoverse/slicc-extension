@@ -407,7 +407,7 @@ test('main confirmed error plus protected sign-in child stays locked', async (t)
       url: ERROR,
       unreachableUrl: SIGN_IN,
     }),
-    false
+    true
   );
   await siblingCommit(fixture);
   await settle(tab);

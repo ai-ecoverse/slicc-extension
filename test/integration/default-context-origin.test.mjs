@@ -195,7 +195,12 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
     };
     await command('Page.enable');
     await command('Runtime.enable');
-    await emit('Page.frameNavigated', { frame: frame('root', url) });
+    await emit('Page.frameNavigated', {
+      frame: {
+        ...frame('root', url),
+        ...(reported === undefined ? {} : { securityOrigin: reported }),
+      },
+    });
     if (child)
       await emit('Page.frameNavigated', { frame: frame('child', child, 'root', ORDINARY) });
     return {
@@ -237,7 +242,12 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
   };
   await command('Page.enable');
   await command('Runtime.enable');
-  await emit('Page.frameNavigated', { frame: frame('root', url) });
+  await emit('Page.frameNavigated', {
+    frame: {
+      ...frame('root', url),
+      ...(reported === undefined ? {} : { securityOrigin: reported }),
+    },
+  });
   if (child) await emit('Page.frameNavigated', { frame: frame('child', child, 'root', ORDINARY) });
   return {
     command,
@@ -323,6 +333,10 @@ for (const transport of ['seven', 'six-bridge']) {
         refused ? REFUSED : undefined,
         JSON.stringify({ url, reported })
       );
+      if (url === BLANK && reported === '') {
+        const probe = await fixture.command('Runtime.evaluate', { expression: '1' });
+        assert.equal(probe.error, REFUSED);
+      }
       fixture.close?.();
     }
     const child = await childContext(transport, VAULT);

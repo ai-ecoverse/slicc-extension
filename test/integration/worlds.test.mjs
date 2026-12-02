@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import catalog from '@ai-ecoverse/slicc-browsers' with { type: 'json' };
 import { launch } from './chrome.mjs';
 import { install } from './client.mjs';
 import { extId, fixtureId } from './extension-page.mjs';
@@ -17,8 +18,7 @@ const entry = {
 };
 const WORLD =
   'slicc: refused: this execution context belongs to a browser extension. Use a page context.';
-const UNSEEN =
-  'slicc: refused: this session has no record of that request. Use a request ID reported to this session.';
+const UNSEEN = catalog.refusals['world.unavailable'];
 const PROFILED =
   'slicc: refused: this profile could include an extension’s scripts. Profile only an isolated, ordinary context.';
 const FRAME =

@@ -12,6 +12,7 @@ import {
   SLICC_HOSTED_ORIGIN,
   type TargetInfo,
 } from '@slicc/shared-ts';
+import { errorView, matchingFailure } from '../../extension/guard.js';
 import {
   ABOUT_WRAPPED,
   Bounded,
@@ -161,7 +162,12 @@ async function confirmFailure(tabId: number, deps: BridgeSwDeps): Promise<void> 
 }
 
 async function protectedNow(tabId: number, deps: BridgeSwDeps): Promise<boolean> {
-  return isProtectedTab(failedView(tabId, await deps.getTab(tabId)));
+  const tab = await deps.getTab(tabId);
+  if (!tab || !isProtectedTab(tab)) return false;
+  const frame = await chrome.webNavigation.getFrame?.({ tabId, frameId: 0 }).catch(() => undefined);
+  if (frame?.errorOccurred && matchingFailure(tab, frame.url))
+    return isProtectedTab(errorView(tab));
+  return isProtectedTab(failedView(tabId, tab));
 }
 
 async function guardedTab(params: CDPPayload, deps: BridgeSwDeps): Promise<number> {
@@ -1169,8 +1175,7 @@ async function cdpAttachToTarget(
     await abortOwnedAttach(tabId, state, deps);
     throw new Error(PROTECTED_REFUSAL);
   }
-  const viewed = failedView(tabId, tab) ?? tab;
-  if (isProtectedTab(viewed)) {
+  if (await protectedNow(tabId, deps)) {
     await abortOwnedAttach(tabId, state, deps);
     throw new Error(PROTECTED_REFUSAL);
   }

@@ -1,5 +1,5 @@
 import { debuggerRescue } from './debugger-rescue.js';
-import { frameProtected, guard } from './guard.js';
+import { frameContentProtected, guard } from './guard.js';
 import { protectedRules } from './protected-rules.js';
 import { frameIn, inheritedDocument, objectContext, PROFILED } from './shield.js';
 
@@ -107,18 +107,17 @@ export class DebuggerGate {
   }
 
   frameBlocked(frame) {
-    if (!frame.errorOccurred) return frameProtected(frame);
-    return (
-      this.connection.failedUrlProtected(frame.url) ||
-      frameProtected({ ...frame, url: '', unreachableUrl: frame.unreachableUrl })
-    );
+    if (!frame.errorOccurred) return frameContentProtected(frame);
+    if (guard.url(frame.url ?? '')) return true;
+    if (this.connection.failedUrlProtected(frame.url)) return true;
+    return frameContentProtected({ ...frame, url: '', unreachableUrl: frame.unreachableUrl });
   }
 
   rememberFrame(tab, frame) {
     if (typeof frame.id !== 'string') return;
     tab.debuggerFrameBlocks ??= new Set();
     if (this.frameBlocked(frame)) tab.debuggerFrameBlocks.add(frame.id);
-    else tab.debuggerFrameBlocks.delete(frame.id);
+    else if (!tab.residual?.has(frame.id)) tab.debuggerFrameBlocks.delete(frame.id);
   }
 
   frameMarks(tab) {
@@ -321,7 +320,8 @@ export class DebuggerGate {
     while (pending.length) {
       const node = pending.pop();
       const frame = node?.frame;
-      if (!frame || this.frameBlocked(frame)) refused();
+      if (!frame || this.frameBlocked(frame) || tab.residual?.has(frame.id)) refused();
+      if (!tab.frames.has(frame.id) && inheritedDocument(frame) && !frame.securityOrigin) refused();
       if (node.childFrames !== undefined && !Array.isArray(node.childFrames)) refused();
       pending.push(...(node.childFrames ?? []));
     }

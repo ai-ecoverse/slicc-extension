@@ -406,7 +406,7 @@ for (const transport of ['seven', 'six-bridge']) {
       ...(transport === 'seven' ? { openerTabId: 2 } : {}),
     }));
     await assert.rejects(f.command(), /^Error: slicc: refused:/);
-    if (transport === 'seven') assert.equal(f.control.connection.state.failed.has(1), false);
+    if (transport === 'seven') assert.equal(f.control.connection.state.failed.has(1), true);
     assert.equal(f.reads(), 1);
     assert.equal(f.retries(), 0);
     assert.equal(f.forwarded.filter((method) => method === 'Network.enable').length, 0);

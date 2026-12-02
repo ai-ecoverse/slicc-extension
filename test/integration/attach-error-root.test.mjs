@@ -372,22 +372,22 @@ for (const transport of ['seven', 'six-bridge']) {
     assertAttached(out);
   });
 
-  test(`${transport}: lagging first read only still refuses when tree is protected error`, async () => {
+  test(`${transport}: an error document with matching failed tab evidence stays attachable`, async () => {
     const out = await run((n) =>
       n <= 1
         ? { url: ordinary, title: 'start', status: 'loading' }
         : { url: failed, title: 'vault.sliccy.ai', status: 'complete' }
     );
-    assertRefused(out);
+    assertAttached(out);
   });
 
-  test(`${transport}: lagging for three reads still refuses`, async () => {
+  test(`${transport}: a subsequently verified error document remains attachable`, async () => {
     const out = await run((n) =>
       n <= 3
         ? { url: ordinary, title: 'start', status: 'loading' }
         : { url: failed, title: 'vault.sliccy.ai', status: 'complete' }
     );
-    assertRefused(out);
+    assertAttached(out);
   });
 
   test(`${transport}: tab changing to protected between demand and announce is refused`, async () => {
@@ -432,11 +432,11 @@ for (const transport of ['seven', 'six-bridge']) {
     );
   }
 
-  test(`${transport}: unparseable unreachableUrl on error root is refused`, async () => {
+  test(`${transport}: an error root for an unparseable failed URL remains attachable`, async () => {
     const out = await run(() => ({ url: ordinary, title: 'start', status: 'complete' }), {
       tree: errorTree('not a url'),
     });
-    assertRefused(out);
+    assertAttached(out);
   });
 
   test(`${transport}: unreadable frame tree is refused`, async () => {
@@ -473,7 +473,7 @@ for (const transport of ['seven', 'six-bridge']) {
 
   test(`${transport}: refused attach leaves Fetch disabled and the tab usable`, async () => {
     const out = await run(() => ({ url: ordinary, title: 'start', status: 'loading' }), {
-      tree: errorTree('not a url'),
+      tree: errorTree(ordinaryFailed + '?client_id=held'),
       followRaw: true,
     });
     assertRefused(out);
@@ -1833,11 +1833,7 @@ for (const transport of ['seven', 'six-bridge']) {
   test(`${transport}: sealed protected error session stays attached without host`, async () => {
     const session = await open();
     const before = session.published.length;
-    session.navigate(
-      errorTree(failed, { loaderId: 'L-seal', name: host, securityOrigin: origin }),
-      failed,
-      host
-    );
+    session.navigate(errorTree(failed, { loaderId: 'L-seal', name: host }), failed, host);
     session.fire('Target.targetInfoChanged', {
       targetInfo: {
         targetId: '1',

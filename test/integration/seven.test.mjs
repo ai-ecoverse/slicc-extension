@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { protectedRules } from '../../extension/protected-rules.js';
-import { seven } from '../../extension/seven.js';
 import { excludesOf, sevenOf, sixHostsOf } from '../../scripts/build-seven.mjs';
 import { launch } from './chrome.mjs';
 
@@ -21,11 +20,23 @@ before(async () => {
 after(() => chrome?.close());
 
 test('the host pattern, excluded labels and prefixes come from the pinned slicc-browsers catalog', () => {
-  assert.deepEqual(seven, sevenOf(catalog));
-  assert.equal(seven.originHostPattern, catalog.seven.originHostPattern);
-  assert.deepEqual(seven.excludedLabels, catalog.seven.excludedLabels);
-  assert.deepEqual(seven.excludedLabelPrefixes, catalog.seven.excludedLabelPrefixes);
-  assert.deepEqual(protectedRules, catalog.protectedOrigins);
+  const seven = sevenOf(catalog);
+  const { refusal, unparseableRefusal, extensionFrames, ...rules } = protectedRules;
+  assert.deepEqual(
+    {
+      ...rules,
+      refusal: catalog.protectedOrigins.refusal,
+      unparseableRefusal: catalog.protectedOrigins.unparseableRefusal,
+      extensionFrames: {
+        ...extensionFrames,
+        shownRefusal: catalog.protectedOrigins.extensionFrames.shownRefusal,
+        presentRefusal: catalog.protectedOrigins.extensionFrames.presentRefusal,
+      },
+    },
+    catalog.protectedOrigins
+  );
+  assert.equal(refusal, catalog.refusals['surface.protected']);
+  assert.equal(unparseableRefusal, catalog.refusals['url.invalid']);
   assert.ok(seven.excludedLabels.includes('echo'), 'the pinned catalog excludes echo');
   assert.ok(
     seven.excludedLabels.includes('lease-pilot'),
@@ -48,7 +59,6 @@ test('every content script carries the catalog excludes and loads a generated ga
 test('no extension source hand-codes an excluded label list', async () => {
   const dir = new URL('../../extension/', import.meta.url);
   const generated = new Set([
-    'seven.js',
     'seven-gate.js',
     'seven-gate-main.js',
     'protected-rules.js',

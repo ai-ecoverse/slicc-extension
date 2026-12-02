@@ -349,12 +349,17 @@ for (const transport of transports) {
           const separate = fragments([run.events, run.replies], n);
           assert.deepEqual(separate, [], `a urlFragment carries the token: ${separate}`);
           if (how !== 'link') {
-            const again = reply(run, 'Target.attachToTarget')?.result?.sessionId;
-            const attached = run.events.filter(
-              (e) => e.method === 'Target.attachedToTarget' && e.params.sessionId === again
-            );
-            const fresh = attached.at(-1)?.params.targetInfo;
-            assert.deepEqual([fresh?.url, fresh?.title], [origin, origin], JSON.stringify(fresh));
+            const attach = reply(run, 'Target.attachToTarget');
+            if (to === 'seven') {
+              assert.ok(refused(attach), 'the /auth/callback sign-in hold refuses a new attach');
+            } else {
+              const again = attach?.result?.sessionId;
+              assert.ok(again, 'a verified error page not under the sign-in hold stays attachable');
+              const fresh = run.events.findLast(
+                (e) => e.method === 'Target.attachedToTarget' && e.params.sessionId === again
+              )?.params.targetInfo;
+              assert.deepEqual([fresh?.url, fresh?.title], [origin, origin], JSON.stringify(fresh));
+            }
             const info = reply(run, 'Target.getTargetInfo')?.result?.targetInfo;
             assert.deepEqual([info?.url, info?.title], [origin, origin], JSON.stringify(info));
             const tree = reply(run, 'Page.getFrameTree');

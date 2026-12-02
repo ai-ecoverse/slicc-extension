@@ -195,6 +195,9 @@ test('675 extension debugger refuses a missing native child snapshot and keeps t
   assert.match((await fixture.command('Debugger.enable')).error, /refused|unsettled/);
   fixture.connection.tabState(11).worlds.foreign = true;
   const before = fixture.calls.length;
-  assert.match((await fixture.command('Debugger.enable')).error, /browser extension runs scripts/);
+  assert.match(
+    (await fixture.command('Debugger.enable')).error,
+    /this profile could include an extension’s scripts/
+  );
   assert.equal(fixture.calls.length, before);
 });

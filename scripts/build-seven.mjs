@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { transformSync } from 'esbuild';
 import { isMain } from './is-main.mjs';
 import { stampPageVersion } from './page-version.mjs';
 
@@ -126,26 +125,15 @@ function main() {
     );
   }
   syncRules(join(ext, 'rules.json'), seven);
-  const data = JSON.stringify(seven);
-  writeFileSync(join(ext, 'seven.js'), `export const seven = ${data};\n`);
+  for (const obsolete of ['init-guard.js', 'seven.js'])
+    rmSync(join(ext, obsolete), { force: true });
   const matcher = require.resolve('@ai-ecoverse/slicc-browsers/protected.mjs');
-  const { code } = transformSync(readFileSync(matcher, 'utf8'), {
-    format: 'iife',
-    globalName: 'sliccGuard',
-    minify: true,
-    legalComments: 'none',
-    target: 'esnext',
-  });
   for (const gate of ['seven-gate.js', 'seven-gate-main.js']) {
     writeFileSync(
       join(ext, gate),
-      `globalThis.__sliccSeven = {};\nglobalThis.__sliccSeven.allowed = (() => {${code}return sliccGuard.engine().urlClass(location.href).role === 'seven';})();\n`
+      `globalThis.__sliccSeven = {};\nglobalThis.__sliccSeven.allowed = (() => {const label = new RegExp(${JSON.stringify(seven.originHostPattern)}).exec(location.hostname)?.[1]; return !!label && !${JSON.stringify(seven.excludedLabels)}.includes(label) && !${JSON.stringify(seven.excludedLabelPrefixes)}.some(p => label.startsWith(p));})();\n`
     );
   }
-  writeFileSync(
-    join(ext, 'init-guard.js'),
-    `export const bundledMatcher = ${JSON.stringify(code)};\n`
-  );
   stampPageVersion(ext, manifest.version);
   writeFileSync(
     join(ext, 'protected-rules.js'),

@@ -3,34 +3,46 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { engine } from '@ai-ecoverse/slicc-browsers/engine';
-import { guard } from '../../extension/guard.js';
-import { bundledMatcher } from '../../extension/init-guard.js';
+import { guard, initScriptPrefix } from '../../extension/guard.js';
+import { protectedRules } from '../../extension/protected-rules.js';
 
 const asset = (name) => readFile(new URL(`../../extension/${name}`, import.meta.url), 'utf8');
 
-test('the packaged worker engine starts synchronously under MV3; the in-document copy needs no network or Web APIs', async () => {
+test('the packaged worker loads the engine synchronously under MV3', async () => {
   const manifest = JSON.parse(await asset('manifest.json'));
   assert.match(manifest.content_security_policy.extension_pages, /'wasm-unsafe-eval'/);
   assert.match(await asset(manifest.background.service_worker), /import '.\/six-sw.js'/);
   assert.match(await asset('six-sw.js'), /from ["'].\/guard.js["']/);
   assert.deepEqual(guard.info(), engine().info());
-  const realm = vm.createContext({});
-  const digest = vm.runInContext(
-    `(() => {${bundledMatcher}return sliccGuard.engine().info().digest;})()`,
-    realm
+  assert.equal(
+    await asset('protected.mjs'),
+    await readFile(
+      new URL(import.meta.resolve('@ai-ecoverse/slicc-browsers/protected.mjs')),
+      'utf8'
+    )
   );
-  assert.equal(digest, guard.info().digest);
-  assert.deepEqual(Object.keys(realm), []);
 });
 
-test('if WebAssembly cannot start the document receives no Seven API', async () => {
-  const realm = vm.createContext({
-    location: { href: 'https://seven.sliccy.ai/' },
-    WebAssembly: undefined,
-  });
-  assert.throws(() => vm.runInContext(gate, realm));
-  vm.runInContext(await asset('page.js'), realm);
-  assert.equal(realm.sliccExtension, undefined);
+test('the document gates and init prefix run without wasm or dynamic compilation', async () => {
+  for (const name of ['seven-gate-main.js', 'seven-gate.js']) {
+    const gate = await asset(name);
+    for (const host of ['seven.sliccy.ai', 'www.sliccy.ai', 'vault.sliccy.ai', 'ordinary.test']) {
+      const location = new URL(`https://${host}/`);
+      const realm = vm.createContext(
+        {
+          location,
+          document: { domain: host },
+          self: { origin: location.origin },
+          URL,
+          WebAssembly: undefined,
+        },
+        { codeGeneration: { strings: false, wasm: false } }
+      );
+      vm.runInContext(gate, realm);
+      assert.equal(realm.__sliccSeven.allowed, guard.urlClass(location.href).role === 'seven');
+      const run = () => vm.runInContext(`${initScriptPrefix(protectedRules)};true`, realm);
+      if (guard.url(location.href)) assert.throws(run, /slicc: refused:/);
+      else assert.equal(run(), true);
+    }
+  }
 });
-
-const gate = await asset('seven-gate-main.js');

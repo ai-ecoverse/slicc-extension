@@ -645,6 +645,79 @@ for (const transport of transports) {
   });
 }
 
+test('strict script-src permits plain init scripts only in ordinary pages, in both worlds', async (t) => {
+  const { initScriptPrefix } = await import('../../extension/guard.js');
+  const { protectedRules } = await import('../../extension/protected-rules.js');
+  const driver = await chrome.visit(t, entry.seven);
+  const tab = await driver.tab();
+  t.after(() => tab.close());
+  for (const worldName of ['', 'strict-world']) {
+    const attribute = JSON.stringify('data-' + (worldName || 'main'));
+    const source =
+      initScriptPrefix(protectedRules) +
+      `document.addEventListener('DOMContentLoaded',()=>document.body.setAttribute(${attribute},'ran'),{once:true});`;
+    await tab.send('Page.addScriptToEvaluateOnNewDocument', {
+      source,
+      ...(worldName ? { worldName } : {}),
+    });
+  }
+  for (const [host, protectedPage] of [
+    ['ordinary.test', false],
+    ['seven.sliccy.ai', true],
+    ['vault.sliccy.ai', true],
+  ]) {
+    const url = `https://${host}/strict-csp`;
+    await tab.goto(url);
+    await tab.until((u) => location.href === u && document.readyState === 'complete', url);
+    const state = await tab.evaluate(() => ({
+      api: typeof globalThis.sliccExtension === 'object',
+      main: document.body.getAttribute('data-main'),
+      world: document.body.getAttribute('data-strict-world'),
+    }));
+    assert.equal(state.api, host === 'seven.sliccy.ai', host);
+    assert.deepEqual(
+      [state.main, state.world],
+      protectedPage ? [null, null] : ['ran', 'ran'],
+      host
+    );
+  }
+});
+
+for (const transport of transports) {
+  test(`${transport}: client main and isolated init scripts run on a strict-CSP ordinary document`, async (t) => {
+    const page = await client(t, transport);
+    const result = await page.evaluate(async (url) => {
+      const { targetId, sessionId } = await h.open(url + '?start');
+      try {
+        for (const [attribute, worldName] of [
+          ['data-main', ''],
+          ['data-world', 'fixture-init'],
+        ]) {
+          await h.cdp.send(
+            'Page.addScriptToEvaluateOnNewDocument',
+            {
+              source: `addEventListener('DOMContentLoaded',()=>document.body.setAttribute(${JSON.stringify(attribute)},'yes'),{once:true});`,
+              ...(worldName ? { worldName } : {}),
+            },
+            sessionId
+          );
+        }
+        await h.land(sessionId, url + '?next');
+        return await h.until(async () => {
+          const value = await h.evaluate(
+            sessionId,
+            "[document.body?.getAttribute('data-main'),document.body?.getAttribute('data-world')]"
+          );
+          return Array.isArray(value) && value.every((x) => x === 'yes') ? value : undefined;
+        });
+      } finally {
+        await h.close(targetId);
+      }
+    }, 'https://ordinary.test/strict-csp');
+    assert.deepEqual(result, ['yes', 'yes']);
+  });
+}
+
 async function prefixRuns(base, url) {
   const { initScriptPrefix } = await import('../../extension/shield.js');
   const { protectedRules } = await import('../../extension/protected-rules.js');

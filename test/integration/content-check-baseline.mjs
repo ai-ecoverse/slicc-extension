@@ -23,7 +23,7 @@ export const seven = `  async checkContent(tabId, method, params = {}) {
     if (
       anyProtected(root.url) ||
       anyProtected(root.securityOrigin) ||
-      treeNamesProtected(tree?.frameTree, anyProtected, true)
+      treeNamesProtected(tree?.frameTree, true)
     )
       refusal();
     if (method.startsWith('Runtime.')) return;

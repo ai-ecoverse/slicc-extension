@@ -954,7 +954,7 @@ test('a second session whose root stops answering while it is stabilized is refu
   cdp.close();
 });
 
-test('a child about: frame whose origin cannot be read is treated as protected', async () => {
+test('a child about:blank whose origin probe fails withholds content commands', async () => {
   const { connection, api, cdp } = open();
   api.locations = new Map([[8, { url: 'https://other.test/' }]]);
   api.debugger.sendCommand = (target, method, params) => {
@@ -993,7 +993,7 @@ test('a child about: frame whose origin cannot be read is treated as protected',
     params: { frameId: 'AD' },
     sessionId: '8',
   });
-  assert.equal(child.error, undefined);
+  assert.equal(child.error, refused);
   cdp.close();
 });
 
