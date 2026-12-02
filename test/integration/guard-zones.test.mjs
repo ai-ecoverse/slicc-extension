@@ -402,6 +402,8 @@ function runsInit(source, host) {
     URL,
     Error,
     WebAssembly: undefined,
+    TextEncoder,
+    TextDecoder,
   };
   context.window = context;
   let error = null;
@@ -595,10 +597,10 @@ test('seven only: Fetch.enable refuses a pattern beyond the analysis budget as u
   }
 });
 
-test('the own matchers stop protecting seven and www when zones are ignored, so the zone rows above catch a consumer that drops them', () => {
+test('the init engine keeps the pinned zones independently of Fetch pattern configuration', () => {
   const blind = { ...protectedRules, zones: [] };
   const blindGuard = protectedOrigins(blind);
-  assert.equal(runsInit(initScriptPrefix(blind), 'www.sliccy.ai'), null);
+  assert.equal(runsInit(initScriptPrefix(blind), 'www.sliccy.ai'), INIT);
   assert.equal(patternProtected(blindGuard, blind, { urlPattern: '*.sliccy.ai/*' }), false);
   assert.equal(runsInit(initScriptPrefix(protectedRules), 'www.sliccy.ai'), INIT);
   assert.equal(patternProtected(guard, protectedRules, { urlPattern: '*.sliccy.ai/*' }), true);

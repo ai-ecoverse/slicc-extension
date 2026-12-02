@@ -64,24 +64,29 @@ test('old and engine URL decisions, including read-only and websocket evidence',
 test('old and engine target, cookie and partition decisions', () => {
   for (const row of vectors.targets) {
     const before = old.target(row);
-    const after = current.targetClass(row).protected;
+    const classification = current.targetClass(row);
+    const after = classification.protected;
+    if ('sealed' in row) assert.equal(classification.sealed, row.sealed, JSON.stringify(row));
     const emptyDocument =
       current.inheriting(row.url) &&
       !current.url(row.url) &&
       (row.previous || row.opener || row.contextOrigin?.toLowerCase().startsWith('about:'));
-    const errorDocument = row.documentURL === rules.errorPage.url && row.url === row.unreachableURL;
+    const errorDocument =
+      (row.documentURL === rules.errorPage.url || row.url === rules.errorPage.url) &&
+      (classification.sealed || row.url === row.unreachableURL);
     const reason =
-      emptyDocument || errorDocument
-        ? 'own origin: neither opener, previous verdict nor parsed failed URL protects the current document'
-        : !before && current.unparseable(row.url) && 'Rust URL parser';
+      !before && after && classification.sealed && row.type === 'iframe'
+        ? '2c: a sealed child target is protected'
+        : emptyDocument || errorDocument
+          ? 'own origin: opener, previous verdict and failed URL do not prevent recovery'
+          : !before && current.unparseable(row.url) && 'Rust URL parser';
     compare(before, after, reason, row);
     assert.equal(after, row.protected, JSON.stringify(row));
   }
   for (const row of vectors.frames) {
     const failed = row.unreachableURL ?? row.unreachableUrl;
     const confirmedError =
-      row.url === rules.errorPage.url ||
-      (row.documentURL === rules.errorPage.url && (!row.url || row.url === failed));
+      row.url === rules.errorPage.url || row.documentURL === rules.errorPage.url;
     const own = legacyURL(row.securityOrigin ?? '') || old.target({ url: '', type: row.type });
     const context = row.contextOrigin?.toLowerCase().startsWith('about:')
       ? old.target({ url: 'about:blank', contextOrigin: row.contextOrigin })
@@ -95,12 +100,7 @@ test('old and engine target, cookie and partition decisions', () => {
       legacyURL(failed ?? '');
     const after = current.frameClass(row);
     const reason =
-      before &&
-      !after.protected &&
-      !own &&
-      confirmedError &&
-      legacyURL(failed ?? '') &&
-      !current.unparseable(failed)
+      before && !after.protected && !own && confirmedError && after.sealed
         ? 'own origin: recovery of a confirmed error document, never content authorization'
         : row.contextOrigin?.toLowerCase().startsWith('about:') && !own && !legacyURL(row.url)
           ? 'own origin: about: is a URL, not a reported security origin'
@@ -110,6 +110,7 @@ test('old and engine target, cookie and partition decisions', () => {
             'own origin: reported realm or worker owner';
     compare(before, after.protected, reason, row);
     assert.equal(after.protected, row.protected, JSON.stringify(row));
+    if ('sealed' in row) assert.equal(after.sealed, row.sealed, JSON.stringify(row));
     if (row.role) assert.equal(after.role, row.role, JSON.stringify(row));
   }
   for (const { domain } of vectors.cookieDomains) {
@@ -145,14 +146,18 @@ test('isolated worlds currently recognised as extension worlds remain classified
 
 test('the old frame withholding rule and the explicit origin-read outcome are compared separately', () => {
   for (const url of ['', 'about:blank', 'about:srcdoc'])
-    for (const read of ['failed', 'empty', 'none', 'protected']) {
+    for (const read of ['failed', 'ok', 'none', 'protected']) {
       const origin = read === 'protected' ? 'https://vault.sliccy.ai' : '';
       const before = (inherited(url) && !origin) || legacyURL(origin);
-      const after = frameContentProtected({ url, securityOrigin: origin, originRead: read });
+      const after = frameContentProtected({
+        url,
+        securityOrigin: origin,
+        originRead: read === 'protected' ? 'ok' : read,
+      });
       compare(
         before,
         after,
-        read === 'none' || read === 'empty'
+        read === 'none' || read === 'ok'
           ? 'Lars: no read attempted or a successful empty read is ordinary'
           : false,
         { url, read }

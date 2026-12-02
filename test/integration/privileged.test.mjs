@@ -645,7 +645,56 @@ for (const transport of transports) {
   });
 }
 
-test('strict script-src permits plain init scripts only in ordinary pages, in both worlds', async (t) => {
+test('per-document engine startup on ordinary and strict-CSP pages', async (t) => {
+  const { initScriptPrefix } = await import('../../extension/guard.js');
+  const { protectedRules } = await import('../../extension/protected-rules.js');
+  const page = await chrome.visit(t, `${ordinary}/doc`);
+  const tab = await page.tab();
+  await tab.init(() => {
+    const Native = WebAssembly.Module;
+    globalThis.sample = { compiled: 0, blocked: 0 };
+    WebAssembly.Module = new Proxy(Native, {
+      construct(target, args) {
+        try {
+          const compiled = Reflect.construct(target, args);
+          sample.compiled++;
+          return compiled;
+        } catch (error) {
+          if (error instanceof WebAssembly.CompileError) sample.blocked++;
+          throw error;
+        }
+      },
+    });
+    sample.start = performance.now();
+  });
+  await tab.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: initScriptPrefix(protectedRules) + 'sample.ms = performance.now() - sample.start;',
+  });
+  const samples = { '/doc': [], '/strict-csp': [] };
+  for (let i = 0; i < 7; i++) {
+    for (const [path, list] of Object.entries(samples)) {
+      const url = `${ordinary}${path}?startup=${i}`;
+      await tab.goto(url);
+      const sample = await tab.until((href) => location.href === href && globalThis.sample, url);
+      assert.ok(Number.isFinite(sample.ms), JSON.stringify(sample));
+      assert.deepEqual([sample.compiled, sample.blocked], path === '/doc' ? [1, 0] : [0, 1], path);
+      list.push(sample.ms);
+    }
+  }
+  for (const [path, list] of Object.entries(samples))
+    console.log(
+      'guard-page-startup',
+      JSON.stringify({
+        path,
+        n: list.length,
+        firstMs: list[0],
+        medianMs: [...list].sort((a, b) => a - b)[3],
+        samplesMs: list,
+      })
+    );
+});
+
+test('strict script-src permits guarded init scripts only in ordinary pages, in both worlds', async (t) => {
   const { initScriptPrefix } = await import('../../extension/guard.js');
   const { protectedRules } = await import('../../extension/protected-rules.js');
   const driver = await chrome.visit(t, entry.seven);

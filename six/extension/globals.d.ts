@@ -13,6 +13,16 @@ declare module '*extension/guard.js' {
     storageKey(key: string): boolean;
     refusal(key: string): string;
   };
+  export function sealedFailedUrl(frame: Frame): string;
+  export function sealedEventParams(method: string, params: Frame): Frame | undefined;
+  export function sealedContentEvent(method: string): boolean;
+  export function sealedInfo(info: Frame, failedUrl?: string): Frame;
+  export function sealedMetadata(
+    method: string,
+    result: Frame,
+    failedUrl: string,
+    failedRead: boolean
+  ): Frame;
   export function matchingFailure(tab: { url?: string }, failed: unknown): boolean;
   export function errorView(tab: ChromeTab): ChromeTab;
   export function errorContentMethod(method: string, failedUrl?: string): boolean;

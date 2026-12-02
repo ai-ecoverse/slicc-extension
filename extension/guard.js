@@ -1,4 +1,6 @@
+import { documentEngine } from './init-guard.js';
 import { engine } from './protected.mjs';
+import { protectedRules } from './protected-rules.js';
 
 const core = engine();
 const failure = core.refusal('engine.failure');
@@ -17,52 +19,142 @@ const decisions = Object.fromEntries(
 export const guard = { ...decisions, storageKey: (key) => decisions.storageKey(key).protected };
 
 export function initScriptPrefix(rules) {
-  const domains = JSON.stringify(rules.domains);
-  const hosts = JSON.stringify(rules.hosts);
-  const configured = rules.zones ?? [];
-  const zones = JSON.stringify(configured.map((z) => [`.${z.domain}`, z.unprotectedLabels ?? []]));
-  const any = JSON.stringify(rules.anySchemes.map((s) => `${s}:`));
-  const privileged = JSON.stringify(rules.protectedSchemes.map((s) => `${s}:`));
-  const exceptions = JSON.stringify(rules.schemeExceptions);
-  const web = JSON.stringify(rules.schemes.map((s) => `${s}:`));
   return (
-    `if ((function () { var p = location.protocol; if (${any}.indexOf(p) >= 0) return true; ` +
-    `function named(n) { return ${hosts}.indexOf(n) >= 0 || ${domains}.some(function (d) { return n === d || n.slice(-d.length - 1) === "." + d; }) || ` +
-    `${zones}.some(function (z) { var l = n.slice(0, n.length - z[0].length); return n.slice(-z[0].length) === z[0] && l.indexOf(".") < 0 && z[1].indexOf(l) < 0; }); } ` +
-    `if (${privileged}.indexOf(p) >= 0 && ${exceptions}.indexOf(p + "//" + location.hostname.toLowerCase()) < 0) return true; ` +
-    'try { var o = new URL(self.origin), s = o.protocol, oh = o.hostname.toLowerCase().replace(/\\.$/, ""); ' +
-    `if (${any}.indexOf(s) >= 0) return true; ` +
-    `if (${privileged}.indexOf(s) >= 0 && ${exceptions}.indexOf(s + "//" + oh) < 0) return true; ` +
-    `if (${web}.indexOf(s) >= 0 && named(oh)) return true; ` +
-    '} catch (e) {} ' +
-    'var h = ("" + (document.domain || location.hostname || "")).toLowerCase(); ' +
-    'if (h.slice(-1) === ".") h = h.slice(0, -1); if (h === "") return false; ' +
-    'return named(h); ' +
-    `})()) { throw ${JSON.stringify(rules.refusal)}; }\n`
+    `if ((() => {try {const e = ${documentEngine}; const f = e.frameClass({url: location.href, securityOrigin: self.origin}); ` +
+    `return f.protected || f.sealed || (!!document.domain && document.domain !== location.hostname && e.url(location.protocol + '//' + document.domain)); ` +
+    `} catch {throw ${JSON.stringify(failure)}}})()) throw ${JSON.stringify(rules.refusal)};\n`
   );
+}
+
+function classifyFrame(frame, contextOrigin) {
+  return decisions.frameClass({
+    url: frame.url ?? '',
+    type: frame.type,
+    securityOrigin: frame.securityOrigin,
+    unreachableURL: frame.unreachableUrl,
+    originRead: frame.originRead,
+    contextOrigin,
+  });
 }
 
 export function frameProtected(frame, contextOrigin) {
+  return classifyFrame(frame, contextOrigin).protected || heldFailure(frame);
+}
+
+export const frameAccessProtected = frameProtected;
+
+export function frameContentProtected(frame) {
+  const { protected: hidden, sealed } = classifyFrame(frame);
+  return hidden || sealed || heldFailure(frame);
+}
+
+export function sealedFailedUrl(frame) {
+  return frame.unreachableUrl && classifyFrame(frame).sealed ? frame.unreachableUrl : '';
+}
+
+export function originOnly(url) {
+  return decisions.urlClass(url).origin ?? 'about:blank';
+}
+
+export function sealedInfo(info, failedUrl) {
+  const origin = originOnly(failedUrl || info.url || '');
+  return { ...info, url: origin, title: origin };
+}
+
+export function sealedMetadata(method, result, failedUrl, failedRead) {
+  if (!failedUrl && !failedRead) return result;
+  if (method === 'Page.getFrameTree') {
+    const frame = result.frameTree?.frame;
+    if (!frame) throw new Error(failure);
+    const unreachableUrl = failedUrl || frame.unreachableUrl;
+    return {
+      frameTree: {
+        frame: {
+          id: frame.id,
+          loaderId: frame.loaderId,
+          url: unreachableUrl ? 'chrome-error://chromewebdata/' : originOnly(frame.url),
+          securityOrigin: '',
+          ...(unreachableUrl ? { unreachableUrl: originOnly(unreachableUrl) } : {}),
+        },
+      },
+    };
+  }
+  if (method === 'Page.getNavigationHistory') {
+    const entry = result.entries?.[result.currentIndex];
+    if (!entry) throw new Error(failure);
+    const url = originOnly(failedUrl || entry.url);
+    result.entries[result.currentIndex] = {
+      id: entry.id,
+      transitionType: entry.transitionType,
+      url,
+      userTypedURL: url,
+      title: '',
+    };
+  }
+  return result;
+}
+
+export function sealedContentEvent(method) {
   return (
-    decisions.frameClass({
-      url: frame.url ?? '',
-      type: frame.type,
-      securityOrigin: frame.securityOrigin,
-      unreachableURL: frame.unreachableUrl,
-      contextOrigin,
-    }).protected || heldFailure(frame)
+    protectedRules.sealedEvents.includes(method) ||
+    protectedRules.sealedEvents.includes(method.split('.')[0] + '.*')
   );
 }
 
-export function frameAccessProtected(frame) {
-  if (frame.url !== 'chrome-error://chromewebdata/') return frameProtected(frame);
-  return frameProtected({ ...frame, unreachableUrl: undefined }) || heldFailure(frame);
-}
-
-export function frameContentProtected(frame) {
-  if (frame.originRead === 'failed' && guard.inheriting(frame.url ?? '')) return true;
-  if (frameProtected(frame)) return true;
-  return typeof frame.unreachableUrl === 'string' && guard.url(frame.unreachableUrl);
+export function sealedEventParams(method, params) {
+  if (sealedContentEvent(method)) return undefined;
+  if (!method.startsWith('Page.') && !method.startsWith('Network.')) return params;
+  const pick = (source, keys) =>
+    Object.fromEntries(
+      keys.filter((key) => Object.hasOwn(source, key)).map((key) => [key, source[key]])
+    );
+  const urls = (source, keys) =>
+    Object.fromEntries(
+      keys
+        .filter((key) => typeof source[key] === 'string')
+        .map((key) => [key, originOnly(source[key])])
+    );
+  if (method === 'Network.requestWillBeSent' || method === 'Network.responseReceived') {
+    const key = method === 'Network.requestWillBeSent' ? 'request' : 'response';
+    const item = params[key];
+    if (!item) return undefined;
+    return {
+      ...pick(params, ['requestId', 'loaderId', 'frameId', 'type', 'timestamp', 'wallTime']),
+      ...urls(params, ['documentURL']),
+      [key]: { ...pick(item, ['method', 'status']), ...urls(item, ['url']), headers: {} },
+    };
+  }
+  if (method === 'Page.frameNavigated' && params.frame) {
+    return {
+      frame: {
+        ...pick(params.frame, ['id', 'parentId', 'loaderId']),
+        ...urls(params.frame, ['url', 'unreachableUrl', 'securityOrigin']),
+      },
+      ...pick(params, ['type']),
+    };
+  }
+  if (method === 'Page.javascriptDialogOpening')
+    return {
+      ...pick(params, ['type', 'frameId', 'hasBrowserHandler']),
+      ...urls(params, ['url']),
+      message: '',
+      defaultPrompt: '',
+    };
+  return {
+    ...pick(params, [
+      'frameId',
+      'parentFrameId',
+      'loaderId',
+      'requestId',
+      'timestamp',
+      'type',
+      'reason',
+      'canceled',
+      'success',
+    ]),
+    ...urls(params, ['url']),
+    ...(method === 'Page.lifecycleEvent' ? { name: params.name } : {}),
+  };
 }
 
 export function matchingFailure(tab, failed) {
@@ -84,20 +176,13 @@ export function errorView(tab) {
 }
 
 export function originContentMethod(method) {
-  return (
-    ['DOM.', 'DOMSnapshot.', 'Accessibility.', 'CSS.', 'Input.', 'Fetch.'].some((domain) =>
-      method.startsWith(domain)
-    ) ||
-    /^(?:Runtime\.(?:evaluate|callFunctionOn|runScript|getProperties|compileScript|awaitPromise)|Network\.(?:.*Cookies?|loadNetworkResource)|Storage\..*Cookies|Page\.(?:capture.*|printToPDF|startScreencast|createIsolatedWorld|getResource.*|searchInResource))$/.test(
-      method
-    )
-  );
+  return method.startsWith('Fetch.') || errorContentMethod(method);
 }
 
 export function errorContentMethod(method, failedUrl) {
   if (method === 'Fetch.enable' || method === 'Fetch.disable')
     return heldFailure({ unreachableUrl: failedUrl });
-  return originContentMethod(method);
+  return method !== 'Page.getFrameTree' && !protectedRules.sealedAllowed.includes(method);
 }
 
 export function nativeRootProtected(rows) {

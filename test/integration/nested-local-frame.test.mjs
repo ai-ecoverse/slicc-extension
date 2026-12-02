@@ -353,6 +353,38 @@ async function checkFetchVisibility(fixture, stage, failedUrl) {
 }
 
 for (const transport of ['seven', 'six-bridge']) {
+  test(`${transport}: a pre-existing event subscription cannot publish sealed content and recovers on navigation`, async (t) => {
+    let live = ORDINARY;
+    const f = await open(transport, rootOnly(), undefined, () => live);
+    t.after(f.close);
+    assert.equal((await f.command('Log.enable')).error, undefined);
+    await f.emit('Log.entryAdded', { entry: { text: 'before' } });
+    assert.ok(f.hit('Log.entryAdded', (p) => p.entry.text === 'before'));
+    live = VAULT;
+    await errorCommit(f, live, 'sealed');
+    for (const domain of ['Runtime', 'Log', 'Network'])
+      assert.match((await f.command(domain + '.enable')).error ?? '', /slicc: refused:/, domain);
+    for (const method of [
+      'Runtime.bindingCalled',
+      'Log.entryAdded',
+      'Accessibility.nodesUpdated',
+      'Debugger.scriptParsed',
+    ]) {
+      await f.emit(method, { marker: 'sealed' });
+      assert.equal(
+        f.hit(method, (p) => p.marker === 'sealed'),
+        false,
+        method
+      );
+    }
+    live = ORDINARY;
+    const ordinary = rootOnly();
+    f.setTree(ordinary);
+    await f.emit('Page.frameNavigated', { frame: ordinary.frame });
+    await f.emit('Log.entryAdded', { entry: { text: 'after' } });
+    assert.ok(f.hit('Log.entryAdded', (p) => p.entry.text === 'after'));
+  });
+
   test(`${transport}: sealed error Fetch setup keeps protected pauses and auth private across reload`, async (t) => {
     for (const failedUrl of [VAULT, 'https://[']) {
       let live = ORDINARY;

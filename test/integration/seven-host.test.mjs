@@ -47,6 +47,8 @@ function run(world, { url, location, window }) {
     location: { href: url, hostname: new URL(url).hostname, origin: location },
     origin: window,
     MessageChannel: Channel,
+    TextEncoder,
+    TextDecoder,
     postMessage() {},
     addEventListener: (type) => listened.push(type),
     removeEventListener() {},

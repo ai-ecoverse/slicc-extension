@@ -70,7 +70,7 @@ The secrets options page (`secrets.html`) manages named secrets with per-domain 
 
 At `document_start` on `https://*.sliccy.ai/*` the extension defines a frozen `globalThis.sliccExtension` in the page's own world.
 
-The service worker requires the engine’s `seven` role and a matching HTTPS origin. Document-start gates and init scripts use temporary plain-JavaScript predicates generated from the same catalog so they run under strict page CSP. These second matchers are removed when slicc-browsers ships engine-js. `scripts/build-seven.mjs` also generates the Chrome manifest exclusions. For the labels in its `initiatorLabels` allowlist, it also writes them as the rule's `excludedInitiatorDomains` in `extension/rules.json`, so requests those hosts start are not lifted. In CI the build fails if the committed manifest or rules are out of date.
+The service worker requires the engine’s `seven` role and a matching HTTPS origin. Document-start gates and client init scripts try the packaged WebAssembly engine first. When WebAssembly is unavailable or compilation is refused by CSP, they use the same release’s pure JavaScript engine. An engine error does not authorize the page or run the client script. `scripts/build-seven.mjs` also generates the Chrome manifest exclusions. For the labels in its `initiatorLabels` allowlist, it also writes them as the rule's `excludedInitiatorDomains` in `extension/rules.json`, so requests those hosts start are not lifted. In CI the build fails if the committed manifest or rules are out of date.
 
 ## PRE-1 origin protection
 

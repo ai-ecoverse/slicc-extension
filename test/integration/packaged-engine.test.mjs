@@ -23,26 +23,58 @@ test('the packaged worker loads the engine synchronously under MV3', async () =>
   );
 });
 
-test('the document gates and init prefix run without wasm or dynamic compilation', async () => {
-  for (const name of ['seven-gate-main.js', 'seven-gate.js']) {
-    const gate = await asset(name);
-    for (const host of ['seven.sliccy.ai', 'www.sliccy.ai', 'vault.sliccy.ai', 'ordinary.test']) {
-      const location = new URL(`https://${host}/`);
-      const realm = vm.createContext(
-        {
-          location,
-          document: { domain: host },
-          self: { origin: location.origin },
-          URL,
-          WebAssembly: undefined,
-        },
-        { codeGeneration: { strings: false, wasm: false } }
-      );
-      vm.runInContext(gate, realm);
-      assert.equal(realm.__sliccSeven.allowed, guard.urlClass(location.href).role === 'seven');
-      const run = () => vm.runInContext(`${initScriptPrefix(protectedRules)};true`, realm);
-      if (guard.url(location.href)) assert.throws(run, /slicc: refused:/);
-      else assert.equal(run(), true);
+test('the document gates and init prefix give identical decisions with Wasm or CSP fallback', async () => {
+  const prefix = initScriptPrefix(protectedRules);
+  for (const wasm of [true, false]) {
+    for (const name of ['seven-gate-main.js', 'seven-gate.js']) {
+      const gate = await asset(name);
+      for (const host of ['seven.sliccy.ai', 'www.sliccy.ai', 'vault.sliccy.ai', 'ordinary.test']) {
+        const location = new URL(`https://${host}/`);
+        const realm = vm.createContext(
+          {
+            location,
+            document: { domain: host },
+            self: { origin: location.origin },
+            URL,
+            TextEncoder,
+            TextDecoder,
+          },
+          { codeGeneration: { strings: false, wasm } }
+        );
+        vm.runInContext(gate, realm);
+        assert.equal(realm.__sliccSeven.allowed, guard.urlClass(location.href).role === 'seven');
+        const run = () => vm.runInContext(prefix + 'true', realm);
+        if (guard.url(location.href)) assert.throws(run, /slicc: refused:/);
+        else assert.equal(run(), true);
+      }
     }
+  }
+});
+
+test('a Wasm runtime failure does not silently switch engines; a failed fallback also refuses', async () => {
+  const location = new URL('https://ordinary.test/');
+  for (const wasm of [true, false]) {
+    const realm = vm.createContext(
+      {
+        location,
+        document: { domain: location.hostname },
+        self: { origin: location.origin },
+        URL,
+        TextEncoder,
+        TextDecoder,
+      },
+      { codeGeneration: { strings: false, wasm } }
+    );
+    vm.runInContext(
+      wasm
+        ? 'WebAssembly.Instance = class { constructor() { throw Error("instance failed") } }'
+        : 'globalThis.Float64Array = undefined',
+      realm
+    );
+    const source = initScriptPrefix(protectedRules) + 'globalThis.ran = true';
+    assert.throws(() => vm.runInContext(source, realm), /slicc: refused:/);
+    assert.equal(realm.ran, undefined);
+    vm.runInContext(await asset('seven-gate.js'), realm);
+    assert.equal(realm.__sliccSeven.allowed, false);
   }
 });

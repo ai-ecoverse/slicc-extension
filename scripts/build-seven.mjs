@@ -3,6 +3,7 @@ import { copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildSync } from 'esbuild';
 import { isMain } from './is-main.mjs';
 import { stampPageVersion } from './page-version.mjs';
 
@@ -98,6 +99,23 @@ export function sixHostsOf(manifest) {
     .map((m) => new URL(m.replace('/*', '/')).hostname);
 }
 
+function engineFactory(file) {
+  const { outputFiles } = buildSync({
+    stdin: {
+      contents: `export { engine } from '@ai-ecoverse/slicc-browsers/${file}';`,
+      resolveDir: root,
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    globalName: 'bundle',
+    minify: true,
+    legalComments: 'none',
+    target: 'esnext',
+  });
+  return `(() => {${outputFiles[0].text}return bundle.engine()})()`;
+}
+
 function main() {
   const seven = sevenOf(catalog);
   const manifestPath = join(ext, 'manifest.json');
@@ -125,19 +143,25 @@ function main() {
     );
   }
   syncRules(join(ext, 'rules.json'), seven);
-  for (const obsolete of ['init-guard.js', 'seven.js'])
-    rmSync(join(ext, obsolete), { force: true });
+  rmSync(join(ext, 'seven.js'), { force: true });
+  const wasm = engineFactory('protected.mjs');
+  const js = engineFactory('protected-js.mjs');
+  const loader = `(() => {if (typeof WebAssembly !== 'undefined') {try {return ${wasm}} catch (e) {if (!(e instanceof WebAssembly.CompileError)) throw e;}} return ${js}})()`;
+  writeFileSync(
+    join(ext, 'init-guard.js'),
+    `export const documentEngine = ${JSON.stringify(loader)};\n`
+  );
   const matcher = require.resolve('@ai-ecoverse/slicc-browsers/protected.mjs');
   for (const gate of ['seven-gate.js', 'seven-gate-main.js']) {
     writeFileSync(
       join(ext, gate),
-      `globalThis.__sliccSeven = {};\nglobalThis.__sliccSeven.allowed = (() => {const label = new RegExp(${JSON.stringify(seven.originHostPattern)}).exec(location.hostname)?.[1]; return !!label && !${JSON.stringify(seven.excludedLabels)}.includes(label) && !${JSON.stringify(seven.excludedLabelPrefixes)}.some(p => label.startsWith(p));})();\n`
+      `globalThis.__sliccSeven = {};\nglobalThis.__sliccSeven.allowed = (() => {try {return ${loader}.urlClass(location.href).role === 'seven'} catch {return false}})();\n`
     );
   }
   stampPageVersion(ext, manifest.version);
   writeFileSync(
     join(ext, 'protected-rules.js'),
-    `import { guard } from './guard.js';\nexport const protectedRules = { ...${JSON.stringify(catalog.protectedOrigins)}, refusal: guard.refusal('surface.protected'), unparseableRefusal: guard.refusal('url.invalid'), extensionFrames: { ...${JSON.stringify(catalog.protectedOrigins.extensionFrames)}, shownRefusal: guard.refusal('extension.shown'), presentRefusal: guard.refusal('extension.present') } };\n`
+    `export const protectedRules = ${JSON.stringify({ ...catalog.protectedOrigins, refusal: catalog.refusals['surface.protected'], unparseableRefusal: catalog.refusals['url.invalid'], extensionFrames: { ...catalog.protectedOrigins.extensionFrames, shownRefusal: catalog.refusals['extension.shown'], presentRefusal: catalog.refusals['extension.present'] } })};\n`
   );
   copyFileSync(matcher, join(ext, 'protected.mjs'));
   process.stdout.write(

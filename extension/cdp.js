@@ -20,6 +20,11 @@ import {
   matchingFailure,
   nativeRootProtected,
   originContentMethod,
+  sealedContentEvent,
+  sealedEventParams,
+  sealedFailedUrl,
+  sealedInfo,
+  sealedMetadata,
 } from './guard.js';
 import { protectedRules } from './protected-rules.js';
 import {
@@ -170,6 +175,10 @@ function textOf(value) {
 
 function refusal() {
   throw new Error(protectedRules.refusal);
+}
+
+function sealsEvents(tab) {
+  return tab && (tab.sealedFailedUrl || tab.residual.size || tab.sealedChildren.size);
 }
 
 function unsettled() {
@@ -425,8 +434,14 @@ class Connection {
 
   post(message, method = message.method) {
     if (this.closed) return;
+    const tab = this.tabState(this.state.sessions.get(message.sessionId)?.tabId);
     let out;
     try {
+      if (message.method && sealsEvents(tab)) {
+        const params = sealedEventParams(message.method, message.params);
+        if (!params) return;
+        message = { ...message, params };
+      }
       out = redacted(message, method);
     } catch (error) {
       if (typeof message?.id !== 'number') return;
@@ -796,6 +811,9 @@ class Connection {
 
   async observedInfo(tab) {
     const info = this.info(tab);
+    const state = this.tabState(tab.id);
+    if (state?.sealedFailedUrl || state?.residual.has(state.mainFrameId))
+      return sealedInfo(info, state.sealedFailedUrl);
     if (
       urlProtected(guard, tab.pendingUrl) ||
       !inheritedDocument({ url: tab.url }) ||
@@ -1056,6 +1074,7 @@ class Connection {
       unreachableUrl: textOf(main.unreachableUrl),
     };
     if (!(await this.indexFrames(tabId, tab, tree.frameTree))) return false;
+    tab.sealedFailedUrl = sealedFailedUrl(main);
     tab.documents.remember(tree.frameTree);
     return {
       frameId: main.id,
@@ -1100,7 +1119,10 @@ class Connection {
       const frame = node?.frame;
       const id = typeof frame?.id === 'string' ? frame.id : '';
       if (revision !== tab.originRevision) return false;
-      if (id && parentId) tab.frameParents.set(id, parentId);
+      if (id && parentId) {
+        tab.frameParents.set(id, parentId);
+        if (sealedFailedUrl(frame)) tab.sealedChildren.add(id);
+      }
       if (id && tab.frames.get(id) !== true) {
         const protectedDoc = await this.observedFrameProtected(tabId, frame).catch((error) => {
           if (revision !== tab.originRevision) return true;
@@ -1280,6 +1302,7 @@ class Connection {
         frameEvents: 0,
         originRevision: 0,
         residual: new Map(),
+        sealedChildren: new Set(),
         placementPending: new Set(),
         debuggerChildren: new Set(),
         debuggerChildInfo: new Map(),
@@ -1702,13 +1725,18 @@ class Connection {
     }
   }
 
-  async check(method, params, tabId, sessionId) {
-    const tab = this.tabState(tabId);
-    const id = textOf(params.frameId) || tab.mainFrameId;
-    if (tab.residual.has(id) && originContentMethod(method)) {
+  async checkOriginRead(tabId, tab, frameId) {
+    for (const id of new Set([tab.mainFrameId, frameId])) {
+      if (!tab.residual.has(id)) continue;
       const frame = await this.frameOf(tabId, id);
       if (!frame || (await this.observedFrameProtected(tabId, frame))) refusal();
     }
+  }
+
+  async check(method, params, tabId, sessionId) {
+    const tab = this.tabState(tabId);
+    if (tab.residual.size && originContentMethod(method))
+      await this.checkOriginRead(tabId, tab, params.frameId);
     this.checkParams(method, params, tab);
     if (method === 'Page.navigateToHistoryEntry') {
       const history = await this.send(tabId, 'Page.getNavigationHistory', {});
@@ -1942,10 +1970,10 @@ class Connection {
       this.state.sessions.get(sessionId)?.tabId === tabId;
     const confirmed = !replying && (await this.confirmedError(tabId, raw));
     if (
-      confirmed &&
+      !replying &&
       errorContentMethod(method, raw.url) &&
-      !errorPageRead(method) &&
-      frameContentProtected({ url: ERROR_PAGE, unreachableUrl: raw.url })
+      (tab?.sealedFailedUrl ||
+        (confirmed && frameContentProtected({ url: ERROR_PAGE, unreachableUrl: raw.url })))
     )
       refusal();
     const view = replying ? this.view(raw) : confirmed ? errorView(raw) : raw;
@@ -2146,7 +2174,7 @@ class Connection {
     }
     const opened = this.readResult(tab, method, params, result);
     await this.checkReturn(tabId, sessionId, method, params);
-    return opened;
+    return sealedMetadata(method, opened, tab.sealedFailedUrl, tab.residual.has(tab.mainFrameId));
   }
 
   pageSwitch(tab, method, params, sessionId) {
@@ -2168,6 +2196,13 @@ class Connection {
 
   async checkReturn(tabId, sessionId, method, params) {
     if (this.state.cut.has(sessionId)) refusal();
+    const tab = this.tabState(tabId);
+    if (
+      (tab.sealedFailedUrl || tab.residual.has(tab.mainFrameId)) &&
+      errorContentMethod(method) &&
+      !FETCH_ANSWERS.has(method)
+    )
+      refusal();
     await this.checkContent(tabId, method, params);
     if (contentResult(method) && !FETCH_ANSWERS.has(method)) await this.committed(tabId);
   }
@@ -2563,11 +2598,14 @@ class Connection {
       if (tab?.debuggerChildInfo.get(child)?.revision === -1) this.scheduleChildReobserve(tabId);
       this.debuggerGate.revoke(tabId);
     }
-    const url = textOf(p.targetInfo?.url);
+    const info = p.targetInfo ?? {};
     const hidden = guard.targetClass({
-      url,
-      type: p.targetInfo?.type,
-      contextOrigin: p.targetInfo?.contextOrigin,
+      url: textOf(info.url),
+      type: info.type,
+      contextOrigin: info.contextOrigin,
+      securityOrigin: info.securityOrigin,
+      unreachableURL: info.unreachableUrl ?? info.unreachableURL,
+      originRead: info.originRead,
     }).protected;
     if (method === 'Target.attachedToTarget') {
       if (hidden) {
@@ -2629,6 +2667,11 @@ class Connection {
     }
     const url = textOf(frame.url);
     const isProtected = frameContentProtected(frame) || tab.residual.has(frame.id);
+    if (!frame.parentId) {
+      tab.sealedChildren.clear();
+      tab.sealedFailedUrl = sealedFailedUrl(frame);
+    } else if (sealedFailedUrl(frame)) tab.sealedChildren.add(frame.id);
+    else tab.sealedChildren.delete(frame.id);
     if (!frame.parentId && url.startsWith('chrome-error:')) {
       tab.mainFrameId = textOf(frame.id);
       tab.attachRoot = {
@@ -2750,6 +2793,7 @@ class Connection {
       const held = tab.heldDocuments?.get(id);
       if (held) this.dropHeldDocument(tab, id, held);
       tab.residual.delete(id);
+      tab.sealedChildren.delete(id);
       if (p.reason !== 'swap') tab.placementPending.delete(id);
       this.keepSwappedParent(tab, id, p.reason);
       tab.frameParents?.delete(id);
@@ -2857,7 +2901,7 @@ class Connection {
       await this.debuggerGate.event(tabId, method, p);
       return;
     }
-    if (watched) return;
+    if (watched || (sealsEvents(tab) && sealedContentEvent(method))) return;
     if (profiled(method) && tab.worlds.foreign) return;
     if (this.fenceEvent(tabId, tab, method, p)) return;
     if (errorPageRead(method)) {

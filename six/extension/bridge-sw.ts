@@ -920,6 +920,8 @@ async function handleBridgeMessage(
       const channelId = state.channelId;
       if (channelId === null) return;
       try {
+        params = tabShields.get(tabId)?.eventParams(method, params ?? {});
+        if (!params) return;
         port.postMessage({
           bridge: EXTENSION_BRIDGE_PROTOCOL_VERSION,
           channelId,
@@ -1083,6 +1085,8 @@ function switchRuntime(method: string, tabId: number, state: PortState, shield: 
 }
 
 async function targetSummary(tabId: number, tab: ChromeTab, info: CDPPayload): Promise<CDPPayload> {
+  const sealed = tabShields.get(tabId)?.sealedInfo(info);
+  if (sealed) return sealed;
   if (isProtectedTab(tab)) return redacted(info);
   if (inheritsOrigin(info['url'] as string)) {
     const shield = tabShields.get(tabId);
