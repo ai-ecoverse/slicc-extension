@@ -20,13 +20,21 @@ async function witnessedWorker(t) {
 
 test('675 extension buffers root scripts before refreshing an invalidated whole-page witness at publication', async (t) => {
   const fixture = await witnessedWorker(t);
-  const state = fixture.connection.debuggerGate.states.get(11);
+  const gate = fixture.connection.debuggerGate;
+  const state = gate.states.get(11);
+  const before = fixture.calls.length;
   await fixture.emit('Debugger.scriptParsed', {
     scriptId: 'witness-gap-script',
     executionContextId: 1,
     url: 'https://ordinary.test/root-script.js',
   });
   assert.ok(state.scripts.has('witness-gap-script'));
+  assert.equal(gate.current(11, state), false, 'the stale witness cannot authorize commands');
+  assert.equal(state.suspension, null, 'a stale witness alone does not suspend the lease');
+  assert.equal(
+    fixture.calls.slice(before).some(({ method }) => method === 'Page.getFrameTree'),
+    false
+  );
   assert.equal(
     fixture.messages.some(({ method }) => method?.startsWith('Debugger.')),
     false
@@ -36,6 +44,8 @@ test('675 extension buffers root scripts before refreshing an invalidated whole-
     data: { scriptId: 'witness-gap-script' },
     callFrames: [],
   });
+  assert.ok(gate.childrenPlaced(11), 'the instrumentation pause refreshed the witness');
+  assert.ok(state.pause?.converted, 'the guard retained the instrumentation pause');
   await fixture.emit('Debugger.paused', {
     reason: 'other',
     callFrames: [{ callFrameId: '1.1.0', location: { scriptId: 'witness-gap-script' } }],

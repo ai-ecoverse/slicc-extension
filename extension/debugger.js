@@ -910,7 +910,11 @@ export class DebuggerGate {
       if (state.suspension) clearTimeout(state.suspension.timer);
       state.suspension = null;
     }
-    if (state.suspension || !this.childrenPlaced(tabId) || !this.knownChildren(tab))
+    if (
+      state.suspension ||
+      !this.knownChildren(tab) ||
+      (this.placementIds(tab).length > 0 && !this.childrenPlaced(tabId))
+    )
       this.suspend(tabId, state);
     if (holding && this.current(tabId, state)) {
       this.releasePauseSlot(state, state.pause, 'holding');
