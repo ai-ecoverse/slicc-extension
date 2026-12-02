@@ -527,21 +527,38 @@ test('an ordinary target url with a chrome-error tree root is judged by the unre
   await stale(fixture, tab);
 });
 
-test('a chrome-error target url with an ordinary tree root has no unreachable url and stays stale', async (t) => {
+test('a chrome-error target with no protected failed url can be placed', async (t) => {
   const { fixture, tab, live, trees } = await fixtureFor(t);
-  trees.set('error-session', ordinaryTree());
+  trees.set('error-session', errorTree(undefined));
   live.set('ERROR_TARGET', { targetId: 'ERROR_TARGET', type: 'iframe', url: ERROR });
   await forcingOrder(fixture, tab, ERROR);
-  await stale(fixture, tab);
+  assert.equal(canary(tab).revision, tab.debuggerRevision);
 });
 
-test('a target url that is not a web url with an ordinary tree root stays stale', async (t) => {
+test('a blank target with an ordinary reported origin can be placed', async (t) => {
   const { fixture, tab, live, trees } = await fixtureFor(t);
-  trees.set('error-session', ordinaryTree());
+  trees.set(
+    'error-session',
+    ordinaryTree('about:blank', { securityOrigin: 'https://ordinary.test' })
+  );
   live.set('ERROR_TARGET', { targetId: 'ERROR_TARGET', type: 'iframe', url: 'about:blank' });
   await forcingOrder(fixture, tab, 'about:blank');
-  await stale(fixture, tab);
+  assert.equal(canary(tab).revision, tab.debuggerRevision);
 });
+
+for (const url of [ERROR, 'about:blank']) {
+  test(
+    'a target reporting ' + url + ' and an ordinary web tree disagree on the document',
+    async (t) => {
+      const { fixture, tab, live, trees } = await fixtureFor(t);
+      trees.set('error-session', ordinaryTree());
+      live.set('ERROR_TARGET', { targetId: 'ERROR_TARGET', type: 'iframe', url });
+      await forcingOrder(fixture, tab, url);
+      assert.notEqual(canary(tab).revision, tab.debuggerRevision);
+      assert.equal((await privateFrames(fixture)).error, 'slicc: refused: unsettled frame list');
+    }
+  );
+}
 
 test('both reads failing leave the child stale', async (t) => {
   const { fixture, tab, trees, failInfo } = await fixtureFor(t);

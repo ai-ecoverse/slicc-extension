@@ -124,7 +124,6 @@ test('675 ordinary same-process child commit holds an unpublished root pause for
 
 for (const [name, frameId, url] of [
   ['protected child', 1, 'https://vault.sliccy.ai/'],
-  ['error child', 1, 'chrome-error://chromewebdata/'],
   ['main frame', 0, 'https://ordinary.test/next'],
 ]) {
   test(`675 ${name} commit still drops the unpublished root pause immediately`, async (t) => {

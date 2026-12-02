@@ -158,13 +158,9 @@ function signInMarked(text) {
 }
 
 export function errorUrlProtected(guard, text) {
-  if (typeof text !== 'string' || /[\s\\\u0000-\u001f\u007f]/.test(text) || !URL.canParse(text))
-    return true;
-  const u = new URL(text);
-  if (!['http:', 'https:'].includes(u.protocol) || !u.hostname || u.username || u.password)
-    return true;
-  if (guard.unparseable(text) || urlProtected(guard, text)) return true;
-  return signInMarked(text) || signInMarked(u.href);
+  if (typeof text !== 'string' || !text) return false;
+  if (urlProtected(guard, text) || signInMarked(text)) return true;
+  return URL.canParse(text) && signInMarked(new URL(text).href);
 }
 
 const SCHEME = /[a-z0-9+.-]/i;
@@ -637,13 +633,12 @@ function nameSeedOrigin(value, isProtected) {
 }
 
 function errorDocumentHidden(value, isProtected) {
-  if (['url', 'securityOrigin', 'unreachableUrl'].some((key) => urlNamed(value[key], isProtected)))
-    return true;
-  const url = typeof value.url === 'string' ? value.url : '';
-  if (!url.startsWith('chrome-error:')) return false;
-  const unreachable = value.unreachableUrl;
-  if (typeof unreachable !== 'string' || unreachable === '') return true;
-  return urlNamed(unreachable, isProtected);
+  return (
+    ['url', 'securityOrigin', 'unreachableUrl'].some((key) => urlNamed(value[key], isProtected)) ||
+    (typeof value.url === 'string' &&
+      value.url.startsWith('chrome-error:') &&
+      hostCarrier(value.name, isProtected))
+  );
 }
 
 function documentUrlHidden(value, isProtected) {
@@ -729,7 +724,7 @@ function scrubTargetInfoTitle(info, isProtected) {
     return { ...info, title: nameSeedOrigin(info, isProtected) };
   }
   if (!url.startsWith('chrome-error:')) return info;
-  if (!historyTitleMarked(title, isProtected)) return { ...info, title: '' };
+  if (!historyTitleMarked(title, isProtected)) return info;
   const seed = title.includes('://') ? title : `https://${title}/`;
   return { ...info, title: nameSeedOrigin({ url: seed }, isProtected) };
 }
@@ -891,14 +886,17 @@ function scrubDomDocumentNames(value, isProtected) {
   return out;
 }
 
-function urlOrErrorPage(url, isProtected) {
-  return urlNamed(url, isProtected) || (typeof url === 'string' && url.startsWith('chrome-error:'));
-}
-
 function scrubWindowOpen(value, isProtected) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
   const url = typeof value.url === 'string' ? value.url : '';
-  if (!urlOrErrorPage(url, isProtected)) return value;
+  if (
+    !urlNamed(url, isProtected) &&
+    !(
+      url.startsWith('chrome-error:') &&
+      [value.windowName, value.title].some((name) => hostCarrier(name, isProtected))
+    )
+  )
+    return value;
   const out = { ...value };
   delete out.windowName;
   if (typeof out.title === 'string' && out.title !== '')
@@ -909,7 +907,11 @@ function scrubWindowOpen(value, isProtected) {
 function scrubDownload(value, isProtected) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
   const url = typeof value.url === 'string' ? value.url : '';
-  if (!urlOrErrorPage(url, isProtected)) return value;
+  if (
+    !urlNamed(url, isProtected) &&
+    !(url.startsWith('chrome-error:') && hostCarrier(value.suggestedFilename, isProtected))
+  )
+    return value;
   return { ...value, suggestedFilename: '' };
 }
 
@@ -946,7 +948,7 @@ function historyTitleMarked(title, isProtected) {
   if (typeof title !== 'string' || title === '') return false;
   if (title.includes('://') || title.startsWith('//')) return isProtected(title);
   if (!/^[A-Za-z0-9.-]+$/.test(title) || !title.includes('.')) return false;
-  return isProtected(title) || isProtected(`https://${title}/`);
+  return isProtected(`https://${title}/`);
 }
 
 export function redactHistory(result, isProtected) {
@@ -1936,30 +1938,30 @@ const REALM_READS = new Set([
   'Runtime.bindingCalled',
 ]);
 
-export async function resolveFrameOrigins(tree, uncertain, readOrigin) {
+export function inheritedDocument(frame) {
+  return !frame.url || inheritsParentDocument(frame.url);
+}
+
+export function needsOrigin(frame) {
+  return inheritedDocument(frame) && (!frame.securityOrigin || frame.securityOrigin === '://');
+}
+
+export function missingInheritedOrigin(frame) {
+  return inheritedDocument(frame) && !frame.securityOrigin;
+}
+
+export async function resolveFrameOrigins(tree, readOrigin, observe) {
   const pending = [...(Array.isArray(tree?.childFrames) ? tree.childFrames : [])];
   while (pending.length > 0) {
     const node = pending.pop();
     const frame = node?.frame;
     if (!frame || typeof frame.id !== 'string') continue;
-    if (
-      (typeof frame.url === 'string' && /^about:(?:blank|srcdoc)(?:[?#]|$)/i.test(frame.url)) ||
-      uncertain.has(frame.id)
-    ) {
-      frame.securityOrigin = await readOrigin(frame.id).catch(() => 'null');
+    if (needsOrigin(frame)) {
+      const origin = await readOrigin(frame.id, frame);
+      if (origin) frame.securityOrigin = origin;
     }
+    observe?.(frame);
     if (Array.isArray(node.childFrames)) pending.push(...node.childFrames);
-  }
-}
-
-export function unknownFrame(frame) {
-  if (typeof frame.securityOrigin !== 'string' || typeof frame.url !== 'string') return true;
-  try {
-    const origin = new URL(frame.securityOrigin);
-    new URL(frame.url);
-    return origin.origin === 'null';
-  } catch {
-    return true;
   }
 }
 
@@ -2037,7 +2039,7 @@ export function blobChildUrlProtected(url, isProtected) {
   return isProtected(url);
 }
 
-export function blobTreeProtected(tree, parentOrigin, isProtected) {
+export function blobTreeProtected(tree, isProtected) {
   const pending = Array.isArray(tree?.childFrames) ? [...tree.childFrames] : [];
   while (pending.length > 0) {
     const node = pending.pop();
@@ -2046,10 +2048,7 @@ export function blobTreeProtected(tree, parentOrigin, isProtected) {
     const origin = frame?.securityOrigin;
     if (blobChildUrlProtected(url, isProtected)) return true;
     if (typeof origin === 'string' && isProtected(origin)) return true;
-    const badUrl = typeof url !== 'string' || url === '';
-    const badOrigin = typeof origin !== 'string';
-    if ((badUrl || badOrigin) && !(inheritsParentDocument(url) && origin === parentOrigin))
-      return true;
+    if (frame && missingInheritedOrigin(frame)) return true;
     if (Array.isArray(node?.childFrames)) pending.push(...node.childFrames);
   }
   return false;
@@ -2099,15 +2098,15 @@ export function wholePage(method) {
 export function frameSets(tree, hidden) {
   const visible = new Set();
   const sealed = new Set();
-  const pending = [[tree, false, true]];
+  const pending = [[tree, true]];
   while (pending.length > 0) {
-    const [node, above, top] = pending.pop();
+    const [node, top] = pending.pop();
     const frame = node?.frame;
     if (!frame || typeof frame.id !== 'string') continue;
-    const shut = above || (!top && hidden(frame));
+    const shut = !top && hidden(frame);
     (shut ? sealed : visible).add(frame.id);
     for (const child of Array.isArray(node.childFrames) ? node.childFrames : []) {
-      pending.push([child, shut, false]);
+      pending.push([child, false]);
     }
   }
   return { visible, sealed };

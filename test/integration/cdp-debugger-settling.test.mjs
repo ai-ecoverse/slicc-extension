@@ -10,7 +10,7 @@ async function provisional(t) {
   const state = fixture.connection.debuggerGate.states.get(11);
   const tree = {
     frame: { id: 'root' },
-    childFrames: [{ frame: { id: 'child', url: '', securityOrigin: '://' } }],
+    childFrames: [{ frame: { id: 'child', url: '', securityOrigin: '' } }],
   };
   fixture.connection.pruneFrames(tab, tree, tab.frameEvents);
   assert.equal(tab.frames.get('child'), true);

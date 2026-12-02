@@ -295,6 +295,7 @@ test('seven settles retain the live committed tab check', async () => {
   });
   api.fire(8, 'Fetch.requestPaused', {
     requestId: 'settle-live',
+    frameId: 'MAIN',
     resourceType: 'Ping',
     request: { url: 'https://other.test/settle-live' },
   });
@@ -828,7 +829,10 @@ test('attach fails closed when the frame tree or the main-frame origin cannot be
     ['empty', () => Promise.resolve({}), false],
     [
       'blank without origin',
-      () => Promise.resolve({ frameTree: { frame: { id: 'MAIN', url: 'about:blank' } } }),
+      () =>
+        Promise.resolve({
+          frameTree: { frame: { id: 'MAIN', url: 'about:blank', securityOrigin: '' } },
+        }),
       false,
     ],
   ];
@@ -949,7 +953,9 @@ test('a child about: frame whose origin cannot be read is treated as protected',
       return Promise.resolve({
         frameTree: {
           frame: { id: 'MAIN', url: 'https://other.test/' },
-          childFrames: [{ frame: { id: 'AD', parentId: 'MAIN', url: 'about:blank' } }],
+          childFrames: [
+            { frame: { id: 'AD', parentId: 'MAIN', url: 'about:blank', securityOrigin: '' } },
+          ],
         },
       });
     }
@@ -1126,6 +1132,7 @@ test('pending url, opener, and a later navigation stay off protected origins', a
   });
   api.fire(8, 'Network.requestWillBeSent', {
     requestId: 'n1',
+    frameId: 'MAIN',
     type: 'XHR',
     request: { url: 'https://other.test/ok' },
   });
@@ -1505,6 +1512,7 @@ test('a session answers its own held ordinary requests while its tab heads to a 
   for (const requestId of ['r1', 'r2']) {
     api.fire(8, 'Fetch.requestPaused', {
       requestId,
+      frameId: 'MAIN',
       resourceType: 'Ping',
       request: { url: `https://other.test/${requestId}` },
     });
@@ -1575,6 +1583,7 @@ test('concurrent dispatch: awaitPromise evaluate does not deadlock with Fetch.co
   });
   api.fire(8, 'Fetch.requestPaused', {
     requestId: 'r1',
+    frameId: 'MAIN',
     resourceType: 'XHR',
     request: { url: 'https://other.test/x' },
   });
@@ -2108,6 +2117,7 @@ test('shield fails a redirect hop into a protected origin before it commits', as
   });
   api.fire(8, 'Fetch.requestPaused', {
     requestId: 'r1',
+    frameId: 'MAIN',
     resourceType: 'Document',
     request: { url: 'https://other.test/redirect' },
   });
@@ -2165,6 +2175,7 @@ test('shield hides protected network events, holds ExtraInfo until classified, a
   api.fire(8, 'Network.loadingFinished', { requestId: 'n1' });
   api.fire(8, 'Network.requestWillBeSent', {
     requestId: 'n2',
+    frameId: 'MAIN',
     type: 'XHR',
     request: { url: 'https://other.test/y' },
   });
@@ -2227,7 +2238,10 @@ function hopEvent(named, requestId) {
   const [step, n] = named.split(':');
   const moved = 'https://other.test/moved';
   return {
-    ordinary: ['Network.requestWillBeSent', { requestId, type: 'Fetch', request: { url: moved } }],
+    ordinary: [
+      'Network.requestWillBeSent',
+      { requestId, type: 'Fetch', documentURL: 'https://other.test/', request: { url: moved } },
+    ],
     extra: [
       'Network.requestWillBeSentExtraInfo',
       { requestId, headers: { cookie: `bounce=S3CR3T${requestId}` } },
@@ -2237,6 +2251,7 @@ function hopEvent(named, requestId) {
       {
         requestId,
         type: 'Fetch',
+        documentURL: 'https://other.test/',
         request: {
           url: `https://vault.sliccy.ai/bounce?code=S3CR3T${requestId}`,
           headers: { cookie: `hop=S3CR3T${requestId}` },

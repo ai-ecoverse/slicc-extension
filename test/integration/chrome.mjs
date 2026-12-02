@@ -22,6 +22,13 @@ export async function launch({
   hosts = [],
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'slicc-extension-'));
+  const copy = await copies(['extension/', 'test/integration/fixture-extension/']);
+  try {
+    if (prepare) await prepare(copy.paths);
+  } catch (error) {
+    await Promise.all([copy.remove(), rm(dir, { recursive: true, force: true })]);
+    throw error;
+  }
   const tls = await certificate(dir);
   const site = await pages(tls);
   const remote = await upstream(tls);
@@ -52,15 +59,6 @@ export async function launch({
     `MAP hsts.dev 127.0.0.1:${remote.port}`,
     `MAP ims-na1.adobelogin.com 127.0.0.1:${adobe.port}`,
   ].join(', ');
-  const copy = await copies(['extension/', 'test/integration/fixture-extension/']);
-  if (prepare) {
-    try {
-      await prepare(copy.paths);
-    } catch (error) {
-      await copy.remove();
-      throw error;
-    }
-  }
   const chrome = await start({
     roots: [['/', 'test/integration/page/']],
     coverage: process.env.SLICC_COVERAGE ? undefined : [],
@@ -75,7 +73,13 @@ export async function launch({
       ...args,
     ],
   }).catch(async (error) => {
-    await copy.remove();
+    await Promise.all([
+      site.close(),
+      remote.close(),
+      adobe.close(),
+      copy.remove(),
+      rm(dir, { recursive: true, force: true }),
+    ]);
     throw error;
   });
   const opened = new WeakMap();

@@ -1076,24 +1076,40 @@ function switchRuntime(method: string, tabId: number, state: PortState, shield: 
   }
 }
 
+async function targetSummary(
+  tabId: number,
+  tab: ChromeTab,
+  info: CDPPayload,
+  deps: BridgeSwDeps
+): Promise<CDPPayload> {
+  if (await isProtectedTab(tab, deps.getTab)) return redacted(info);
+  if (isProtectedTarget(info['url'] as string, false, 'unknown')) {
+    const shield = tabShields.get(tabId);
+    return shield ? shield.popupInfo(info) : redacted(info);
+  }
+  return info;
+}
+
 async function cdpGetTargets(
   _state: PortState,
   deps: BridgeSwDeps
 ): Promise<BridgeTargetGetTargetsResult> {
   const [tabs, activeId] = await Promise.all([deps.queryTabs(), deps.queryActiveTabId()]);
-  const targetInfos = tabs
-    .filter((t): t is ChromeTab & { id: number } => typeof t.id === 'number')
-    .map((t) => {
-      const info = {
-        targetId: String(t.id),
-        type: 'page',
-        title: t.title ?? '',
-        url: t.url ?? '',
-        attached: false,
-        active: t.id === activeId,
-      };
-      return isProtectedTarget(info.url, false, 'unknown') ? { ...info, ...redacted(info) } : info;
-    });
+  const targetInfos = await Promise.all(
+    tabs
+      .filter((t): t is ChromeTab & { id: number } => typeof t.id === 'number')
+      .map(async (t) => {
+        const info = {
+          targetId: String(t.id),
+          type: 'page',
+          title: t.title ?? '',
+          url: t.url ?? '',
+          attached: false,
+          active: t.id === activeId,
+        };
+        return { ...info, ...(await targetSummary(t.id, t, info, deps)) };
+      })
+  );
   return { targetInfos } as BridgeTargetGetTargetsResult;
 }
 
@@ -1178,7 +1194,7 @@ async function cdpAttachToTarget(
   };
   state.announce('Target.attachedToTarget', {
     sessionId,
-    targetInfo: url && isProtectedUrl(url) ? redacted(info) : info,
+    targetInfo: await targetSummary(tabId, tab, info, deps),
     waitingForDebugger: false,
   });
   return { sessionId };
@@ -1271,8 +1287,7 @@ async function cdpGetTargetInfo(params: CDPPayload, deps: BridgeSwDeps): Promise
     attached: false,
     canAccessOpener: false,
   };
-  const hidden = await isProtectedTab(tab, deps.getTab);
-  return { targetInfo: hidden ? redacted(info) : info };
+  return { targetInfo: await targetSummary(tabId, tab, info, deps) };
 }
 
 async function cdpGetWindowForTarget(

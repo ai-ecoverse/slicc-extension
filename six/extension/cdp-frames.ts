@@ -65,10 +65,25 @@ const REALM_READS = new Set([
   'Runtime.bindingCalled',
 ]);
 
+export function inheritedDocument(frame: CDPPayload): boolean {
+  const url = frame['url'];
+  return !url || (typeof url === 'string' && /^about:(?:blank|srcdoc)(?:[?#]|$)/i.test(url));
+}
+
+export function needsOrigin(frame: CDPPayload): boolean {
+  return (
+    inheritedDocument(frame) && (!frame['securityOrigin'] || frame['securityOrigin'] === '://')
+  );
+}
+
+export function missingInheritedOrigin(frame: CDPPayload): boolean {
+  return inheritedDocument(frame) && !frame['securityOrigin'];
+}
+
 export async function resolveFrameOrigins(
   tree: unknown,
-  uncertain: Ids,
-  readOrigin: (id: string) => Promise<string>
+  readOrigin: (id: string, frame: CDPPayload) => Promise<string>,
+  observe?: (frame: CDPPayload) => void
 ): Promise<void> {
   const pending = isObj(tree) ? [...list(tree['childFrames'])] : [];
   while (pending.length > 0) {
@@ -77,25 +92,12 @@ export async function resolveFrameOrigins(
     const frame = node['frame'];
     const id = frame['id'];
     if (typeof id !== 'string') continue;
-    const url = frame['url'];
-    if (
-      (typeof url === 'string' && /^about:(?:blank|srcdoc)(?:[?#]|$)/i.test(url)) ||
-      uncertain.has(id)
-    ) {
-      frame['securityOrigin'] = await readOrigin(id).catch(() => 'null');
+    if (needsOrigin(frame)) {
+      const origin = await readOrigin(id, frame);
+      if (origin) frame['securityOrigin'] = origin;
     }
+    observe?.(frame);
     pending.push(...list(node['childFrames']));
-  }
-}
-
-export function unknownFrame(frame: CDPPayload): boolean {
-  if (typeof frame['securityOrigin'] !== 'string' || typeof frame['url'] !== 'string') return true;
-  try {
-    const origin = new URL(String(frame['securityOrigin']));
-    new URL(String(frame['url']));
-    return origin.origin === 'null';
-  } catch {
-    return true;
   }
 }
 
@@ -113,14 +115,14 @@ export function frameSets(
 ): { visible: Set<string>; sealed: Set<string> } {
   const visible = new Set<string>();
   const sealed = new Set<string>();
-  const pending: [unknown, boolean, boolean][] = [[tree, false, true]];
+  const pending: [unknown, boolean][] = [[tree, true]];
   while (pending.length > 0) {
-    const [node, above, top] = pending.pop() as [unknown, boolean, boolean];
+    const [node, top] = pending.pop() as [unknown, boolean];
     const frame = isObj(node) ? node['frame'] : undefined;
     if (!isObj(node) || !isObj(frame) || typeof frame['id'] !== 'string') continue;
-    const shut = above || (!top && hidden(frame));
+    const shut = !top && hidden(frame);
     (shut ? sealed : visible).add(frame['id']);
-    for (const child of list(node['childFrames'])) pending.push([child, shut, false]);
+    for (const child of list(node['childFrames'])) pending.push([child, false]);
   }
   return { visible, sealed };
 }

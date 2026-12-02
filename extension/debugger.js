@@ -1,6 +1,12 @@
 import { debuggerRescue } from './debugger-rescue.js';
 import { protectedRules } from './protected-rules.js';
-import { frameIn, objectContext, PROFILED, unknownFrame } from './shield.js';
+import {
+  frameIn,
+  inheritedDocument,
+  missingInheritedOrigin,
+  objectContext,
+  PROFILED,
+} from './shield.js';
 
 const retainedLimit = 64 * 1024 * 1024;
 
@@ -110,9 +116,8 @@ export class DebuggerGate {
     return Boolean(
       c.protectedOrigin(frame.url) ||
         c.protectedOrigin(frame.securityOrigin) ||
-        frame.errorOccurred ||
-        frame.unreachableUrl ||
-        frame.url?.startsWith('chrome-error:') ||
+        c.failedUrlProtected(frame.unreachableUrl) ||
+        (frame.errorOccurred && c.failedUrlProtected(frame.url)) ||
         frame.url?.startsWith('chrome-extension:') ||
         frame.securityOrigin?.startsWith('chrome-extension:')
     );
@@ -122,7 +127,7 @@ export class DebuggerGate {
     if (typeof frame.id !== 'string') return;
     tab.debuggerFrameBlocks ??= new Set();
     if (this.frameBlocked(frame)) tab.debuggerFrameBlocks.add(frame.id);
-    else if (!unknownFrame(frame)) tab.debuggerFrameBlocks.delete(frame.id);
+    else if (!missingInheritedOrigin(frame)) tab.debuggerFrameBlocks.delete(frame.id);
   }
 
   frameMarks(tab) {
@@ -150,10 +155,9 @@ export class DebuggerGate {
           info.target &&
           info.generation === tab.documents.frames.get(tab.mainFrameId)?.loaderId &&
           info.revision === tab.debuggerRevision &&
-          (info.type === 'iframe' || info.type === 'worker') &&
+          !c.targetTypeProtected(info.type) &&
           typeof info.url === 'string' &&
-          /^https?:\/\//.test(info.url) &&
-          URL.canParse(info.url) &&
+          (!inheritedDocument(info) || info.verified === true) &&
           !c.protectedOrigin(info.url)
       );
     });
@@ -196,7 +200,9 @@ export class DebuggerGate {
       [...tab.frames.values()].filter(Boolean).length >= list.frames.length ||
       [...tab.debuggerChildren].filter((id) => tab.debuggerChildInfo.get(id)?.type === 'iframe')
         .length >= list.frames.length ||
-      !list.frames.every((frame) => /^https?:\/\//.test(frame.url) && !c.protectedOrigin(frame.url))
+      list.frames.some((frame) => this.frameBlocked(frame)) ||
+      list.inheritedPlaced === false ||
+      list.protectedFrameIds?.size
     )
       refused();
     this.placements.set(tabId, {
@@ -243,7 +249,6 @@ export class DebuggerGate {
         frame &&
         document.loaderId === frame.loaderId &&
         typeof context.origin === 'string' &&
-        /^https?:\/\//.test(context.origin) &&
         !this.connection.protectedOrigin(context.origin)
       );
     });
@@ -284,14 +289,7 @@ export class DebuggerGate {
       (!requireWitness || this.childrenPlaced(tabId)) &&
       !tab.debuggerFrameBlocks?.size &&
       ![...tab.worlds.ids.values()].some((entry) => entry.hidden) &&
-      ![...tab.documents.frames.values()].some(
-        (frame) =>
-          c.protectedOrigin(frame.url) ||
-          c.protectedOrigin(frame.securityOrigin) ||
-          frame.errorOccurred ||
-          frame.unreachableUrl ||
-          frame.url?.startsWith('chrome-error:')
-      )
+      ![...tab.documents.frames.values()].some((frame) => this.frameBlocked(frame))
     );
   }
 
@@ -329,21 +327,11 @@ export class DebuggerGate {
     )
       refused();
     const pending = [tree.frameTree];
-    const ordinary = (frame) => {
-      const url = frame?.url;
-      return (
-        typeof url === 'string' &&
-        /^https?:\/\//.test(url) &&
-        !c.protectedOrigin(url) &&
-        !frame.errorOccurred &&
-        !frame.unreachableUrl
-      );
-    };
-    if (!frames.every(ordinary)) refused();
+    if (frames.some((frame) => this.frameBlocked(frame))) refused();
     while (pending.length) {
       const node = pending.pop();
       const frame = node?.frame;
-      if (!ordinary(frame) || !ordinary({ url: frame.securityOrigin })) refused();
+      if (!frame || this.frameBlocked(frame) || missingInheritedOrigin(frame)) refused();
       if (node.childFrames !== undefined && !Array.isArray(node.childFrames)) refused();
       pending.push(...(node.childFrames ?? []));
     }
@@ -890,14 +878,7 @@ export class DebuggerGate {
       tab.worlds.foreign ||
       tab.debuggerFrameBlocks?.size ||
       [...tab.worlds.ids.values()].some((entry) => entry.hidden) ||
-      [...tab.documents.frames.values()].some(
-        (frame) =>
-          this.connection.protectedOrigin(frame.url) ||
-          this.connection.protectedOrigin(frame.securityOrigin) ||
-          frame.errorOccurred ||
-          frame.unreachableUrl ||
-          frame.url?.startsWith('chrome-error:')
-      )
+      [...tab.documents.frames.values()].some((frame) => this.frameBlocked(frame))
     ) {
       void this.drop(tabId);
       return;

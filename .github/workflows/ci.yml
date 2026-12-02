@@ -45,6 +45,10 @@ jobs:
         test/integration/cached-hop.test.mjs
         test/integration/capture.test.mjs
         test/integration/cdp.test.mjs
+        test/integration/cdp-debugger-child-commit.test.mjs
+        test/integration/cdp-debugger-root-pending.test.mjs
+        test/integration/cdp-debugger-settling.test.mjs
+        test/integration/error-frame-reply.test.mjs
         test/integration/child-document-response.test.mjs
         test/integration/commit-tab-lag.test.mjs
         test/integration/content-check-cost.test.mjs

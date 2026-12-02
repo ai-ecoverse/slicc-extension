@@ -62,6 +62,7 @@ function rootOnly() {
 function nested(grandUrl = GRAND) {
   const grand = node('grand', grandUrl, 'mid', [], [{ url: grandUrl, type: 'Document' }]);
   const src = node('src', SRCDOC, 'mid', [], [{ url: SRCDOC, type: 'Document' }]);
+  src.frame.securityOrigin = new URL(VAULT).origin;
   const mid = node('mid', VAULT, 'root', [grand, src], [{ url: VAULT, type: 'Document' }]);
   return node('root', ORDINARY, undefined, [mid], [{ url: ORDINARY, type: 'Document' }]);
 }
@@ -138,7 +139,7 @@ function paused(requestId, frameId, url, type = 'Script') {
   };
 }
 
-async function open(transport, initial) {
+async function open(transport, initial, worldOrigin = () => 'https://ordinary.test') {
   const published = [];
   const continued = [];
   let tree = initial;
@@ -160,6 +161,17 @@ async function open(transport, initial) {
     }
     if (method === 'Page.createIsolatedWorld') return { executionContextId: 7 };
     if (method === 'Runtime.evaluate') {
+      if (params.expression === 'self.origin') return { result: { value: await worldOrigin() } };
+      if (
+        params.expression === '({})' &&
+        ['inner-context', 'root-context'].includes(params.uniqueContextId)
+      )
+        return { result: { type: 'object', objectId: '1.7.1' } };
+      if (
+        params.expression === '6 * 7' &&
+        ['inner-context', 'root-context'].includes(params.uniqueContextId)
+      )
+        return { result: { type: 'number', value: 42 } };
       return { result: { type: 'string', value: 'https://ordinary.test' } };
     }
     if (method === 'DOM.getDocument') return { root: { nodeId: 1, backendNodeId: 1 } };
@@ -172,7 +184,6 @@ async function open(transport, initial) {
   let prepareChild = () => {};
   let close = () => {};
   let session;
-  let tabOf = () => undefined;
   if (transport === 'seven') {
     const connection = listen(
       {
@@ -239,7 +250,6 @@ async function open(transport, initial) {
       tab.frames.set(frameId, true);
       tab.pendingFrames.add(frameId);
     };
-    tabOf = () => connection.tabState(1);
     close = () => connection.close();
   } else {
     const failedDocuments = new Bounded(200);
@@ -256,7 +266,6 @@ async function open(transport, initial) {
       const delivered = await shield.onEvent(method, params);
       for (const message of delivered ?? []) published.push(message);
     };
-    tabOf = () => shield;
     close = () => {};
   }
   await command('Page.enable');
@@ -270,25 +279,11 @@ async function open(transport, initial) {
     close,
     hit,
     prepareChild,
-    tabOf,
     continued,
     setTree(next) {
       tree = next;
     },
   };
-}
-
-async function showMidChromeOrder(fixture) {
-  await fixture.emit('Page.frameAttached', { frameId: 'mid', parentFrameId: 'root' });
-  assert.equal(
-    fixture.hit('Page.frameAttached', (params) => params.frameId === 'mid'),
-    true
-  );
-  await fixture.emit('Page.frameNavigated', { frame: frame('mid', VAULT, 'root') });
-  assert.equal(
-    fixture.hit('Page.frameNavigated', (params) => params.frame?.id === 'mid'),
-    false
-  );
 }
 
 async function showMid(fixture) {
@@ -305,197 +300,348 @@ async function showMid(fixture) {
 }
 
 for (const transport of ['seven', 'six-bridge']) {
-  test(`${transport}: a protected frame already in the tree keeps its local frames hidden`, async (t) => {
+  test(`${transport}: inventory protects a vault document, not its ordinary descendant`, async (t) => {
     if (transport === 'six-bridge') {
       await assert.rejects(() => open(transport, nested()), /slicc: refused:/);
       return;
     }
-    const fixture = await open(transport, nested());
-    t.after(fixture.close);
-    await fixture.emit('Page.frameAttached', { frameId: 'mid', parentFrameId: 'root' });
-    await fixture.emit('Page.frameAttached', { frameId: 'grand', parentFrameId: 'mid' });
-    await fixture.emit('Page.frameNavigated', { frame: frame('grand', GRAND, 'mid') });
-    await fixture.emit('Page.frameNavigated', { frame: frame('src', SRCDOC, 'mid') });
-    await fixture.emit(
-      'Runtime.executionContextCreated',
-      context(3, 'grand', 'https://ordinary.test')
-    );
-    await fixture.emit('Runtime.executionContextCreated', context(4, 'src', 'null'));
-    assert.equal(
-      fixture.hit('Page.frameAttached', (params) => params.frameId === 'mid'),
-      false
-    );
-    assert.equal(
-      fixture.hit('Page.frameAttached', (params) => params.frameId === 'grand'),
-      false
-    );
-    assert.equal(
-      fixture.hit('Page.frameNavigated', (params) => params.frame?.id === 'grand'),
-      false
-    );
-    assert.equal(
-      fixture.hit('Page.frameNavigated', (params) => params.frame?.url === SRCDOC),
-      false
-    );
-    assert.equal(
-      fixture.hit(
-        'Runtime.executionContextCreated',
-        (params) => params.context?.auxData?.frameId === 'grand'
-      ),
-      false
-    );
-    assert.equal(
-      fixture.hit('Runtime.executionContextCreated', (params) => params.context?.origin === 'null'),
-      false
-    );
+    const f = await open(transport, nested());
+    t.after(f.close);
     for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
-      const reply = await fixture.command(method);
-      assert.equal(reply.error, undefined, method);
-      const listed = names(reply.result?.frameTree);
-      assert.equal(listed.includes('root'), true, method);
-      assert.equal(listed.includes('grand'), false, method);
-      assert.equal(listed.includes('src'), false, method);
-      assert.equal(listed.includes(GRAND), false, method);
-      assert.equal(listed.includes(VAULT), false, method);
+      const reply = await f.command(method);
+      const mid = reply.result.frameTree.childFrames[0];
+      assert.deepEqual(mid.frame, { url: new URL(VAULT).origin });
+      assert.deepEqual(Object.keys(mid).sort(), ['childFrames', 'frame']);
+      assert.deepEqual(
+        mid.childFrames.map((n) => n.frame.id),
+        ['grand']
+      );
+      assert.ok(!JSON.stringify(reply.result).includes(VAULT));
     }
   });
 
-  test(`${transport}: a protected frame that appears later keeps its local frames hidden`, async (t) => {
-    const fixture = await open(transport, rootOnly());
-    t.after(fixture.close);
-    await showMid(fixture);
-    await fixture.emit('Page.frameAttached', { frameId: 'grand', parentFrameId: 'mid' });
-    await fixture.emit('Page.frameNavigated', { frame: frame('grand', GRAND, 'mid') });
-    await fixture.emit('Page.frameAttached', { frameId: 'src', parentFrameId: 'mid' });
-    await fixture.emit('Page.frameNavigated', { frame: frame('src', SRCDOC, 'mid') });
-    await fixture.emit('Network.requestWillBeSent', sent('grand-doc', 'grand', GRAND, 'Document'));
-    await fixture.emit(
-      'Network.responseReceived',
-      received('grand-doc', 'grand', GRAND, 'Document')
-    );
-    await fixture.emit('Network.responseReceivedExtraInfo', extra('grand-doc'));
-    await fixture.emit(
-      'Network.requestWillBeSent',
-      sent('grand-script', 'grand', SIBLING, 'Script')
-    );
-    await fixture.emit(
-      'Network.responseReceived',
-      received('grand-script', 'grand', SIBLING, 'Script')
-    );
-    await fixture.emit('Network.responseReceivedExtraInfo', extra('grand-script'));
-    await fixture.emit('Network.requestWillBeSent', sent('src-doc', 'src', SRCDOC, 'Document'));
-    await fixture.emit('Network.responseReceived', received('src-doc', 'src', SRCDOC, 'Document'));
-    await fixture.emit(
-      'Runtime.executionContextCreated',
-      context(3, 'grand', 'https://ordinary.test')
-    );
-    await fixture.emit('Runtime.executionContextCreated', context(4, 'src', 'null'));
-    fixture.setTree(nested());
-    assert.equal(
-      fixture.hit('Page.frameAttached', (params) => params.frameId === 'grand'),
-      false
-    );
-    assert.equal(
-      fixture.hit(
-        'Page.frameNavigated',
-        (params) => params.frame?.id === 'grand' && params.frame?.parentId === 'mid'
-      ),
-      false
-    );
-    assert.equal(
-      fixture.hit(
-        'Page.frameNavigated',
-        (params) =>
-          params.frame?.id === 'src' &&
-          params.frame?.url === SRCDOC &&
-          params.frame?.securityOrigin === 'null' &&
-          params.frame?.parentId === 'mid'
-      ),
-      false
-    );
-    for (const requestId of ['grand-doc', 'grand-script', 'src-doc']) {
+  for (const [label, url, origin, hidden] of [
+    ['ordinary web', GRAND, 'https://ordinary.test', false],
+    ['inherited srcdoc', SRCDOC, new URL(VAULT).origin, true],
+    ['inherited blank', 'about:blank', new URL(VAULT).origin, true],
+    ['opaque blank', 'about:blank', 'null', false],
+    ['sandboxed srcdoc', SRCDOC, 'null', false],
+    ['opaque data', 'data:text/plain,fixture', 'null', false],
+    ['ordinary error', 'chrome-error://chromewebdata/', '://', false],
+    ['protected error', 'chrome-error://chromewebdata/', '://', true],
+  ]) {
+    test(`${transport}: ${label} in a vault frame follows its own security origin`, async (t) => {
+      const f = await open(transport, rootOnly());
+      t.after(f.close);
+      await showMid(f);
+      await f.emit('Page.frameAttached', { frameId: 'inner', parentFrameId: 'mid' });
       assert.equal(
-        fixture.hit('Network.requestWillBeSent', (params) => params.requestId === requestId),
-        false,
-        requestId
+        f.hit('Page.frameAttached', (p) => p.frameId === 'inner'),
+        false
+      );
+      const tree = nested();
+      const child = node('inner', url, 'mid');
+      child.frame.securityOrigin = origin;
+      if (label === 'protected error') child.frame.unreachableUrl = VAULT;
+      child.frame.name = 'iframe label';
+      tree.childFrames[0].childFrames = [child];
+      f.setTree(tree);
+      await f.emit('Page.frameNavigated', { frame: child.frame });
+      await f.emit('Runtime.executionContextCreated', context(7, 'inner', origin));
+      await f.emit('Network.requestWillBeSent', sent('subresource', 'inner', SIBLING, 'Script'));
+      await f.emit('Network.responseReceived', received('subresource', 'inner', SIBLING, 'Script'));
+      await f.emit('Network.responseReceivedExtraInfo', extra('subresource'));
+      assert.equal(
+        f.hit('Page.frameNavigated', (p) => p.frame?.name === 'iframe label'),
+        !hidden
       );
       assert.equal(
-        fixture.hit('Network.responseReceived', (params) => params.requestId === requestId),
-        false,
-        requestId
+        f.hit('Runtime.executionContextCreated', (p) => p.context?.id === 7),
+        !hidden
       );
-      assert.equal(
-        fixture.hit(
-          'Network.responseReceivedExtraInfo',
-          (params) => params.requestId === requestId
-        ),
-        false,
-        requestId
-      );
-    }
-    assert.equal(
-      fixture.hit(
-        'Runtime.executionContextCreated',
-        (params) => params.context?.auxData?.frameId === 'grand'
-      ),
-      false
-    );
-    assert.equal(
-      fixture.hit(
-        'Runtime.executionContextCreated',
-        (params) => params.context?.auxData?.frameId === 'src'
-      ),
-      false
-    );
-    for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
-      const reply = await fixture.command(method);
-      assert.equal(reply.error, undefined, method);
-      const listed = names(reply.result?.frameTree);
-      assert.equal(listed.includes('root'), true, method);
-      assert.equal(listed.includes('grand'), false, method);
-      assert.equal(listed.includes(GRAND), false, method);
-      assert.equal(listed.includes(VAULT), false, method);
-    }
-  });
+      for (const method of [
+        'Network.requestWillBeSent',
+        'Network.responseReceived',
+        'Network.responseReceivedExtraInfo',
+      ])
+        assert.equal(
+          f.hit(method, (p) => p.requestId === 'subresource'),
+          !hidden,
+          method
+        );
+      const scoped = await f.command('Page.createIsolatedWorld', { frameId: 'inner' });
+      assert.equal(scoped.error !== undefined, hidden);
+      const realm = await f.command('Runtime.evaluate', {
+        contextId: 7,
+        expression: '6 * 7',
+        returnByValue: true,
+      });
+      assert.equal(realm.error !== undefined, hidden, JSON.stringify(realm));
+      if (!hidden) {
+        assert.equal(realm.result.result.value, 42);
+        await f.emit('Page.frameAttached', { frameId: 'inner', parentFrameId: 'mid' });
+        assert.equal(
+          f.hit('Page.frameAttached', (p) => p.frameId === 'inner' && !('parentFrameId' in p)),
+          true
+        );
+      }
+      for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
+        const reply = await f.command(method);
+        if (label === 'protected error') {
+          assert.match(String(reply.error), /slicc: refused:/);
+          continue;
+        }
+        assert.equal(reply.error, undefined, method);
+        const mid = reply.result.frameTree.childFrames[0];
+        if (hidden) assert.equal(mid, undefined);
+        else {
+          assert.deepEqual(mid.frame, { url: new URL(VAULT).origin });
+          assert.ok(!JSON.stringify(reply.result).includes('"mid"'));
+          assert.equal(
+            f.hit('Page.frameNavigated', (p) => p.frame?.id === 'inner' && 'parentId' in p.frame),
+            false
+          );
+          assert.deepEqual(Object.keys(mid).sort(), ['childFrames', 'frame']);
+          assert.deepEqual(
+            mid.childFrames.map((n) => n.frame.name),
+            ['iframe label']
+          );
+        }
+      }
+    });
+  }
 
-  test(`${transport}: an event waits until its parent is known, then follows that parent`, async (t) => {
-    const fixture = await open(transport, rootOnly());
-    t.after(fixture.close);
-    await showMid(fixture);
-    await fixture.emit('Network.responseReceived', received('late', 'late', SIBLING, 'Script'));
-    await fixture.emit('Network.responseReceivedExtraInfo', extra('late'));
-    assert.equal(
-      fixture.hit('Network.responseReceived', (params) => params.requestId === 'late'),
-      false
+  for (const reported of ['', '://']) {
+    test(
+      transport +
+        ': a committed inheriting document uses the same fallback as a later tree read (' +
+        reported +
+        ')',
+      async (t) => {
+        let origin = 'https://ordinary.test';
+        const f = await open(transport, rootOnly(), () => origin);
+        t.after(f.close);
+        const child = node('live', 'about:srcdoc', 'root');
+        child.frame.securityOrigin = reported;
+        const tree = rootOnly();
+        tree.childFrames = [child];
+        f.setTree(tree);
+        await f.emit('Page.frameNavigated', { frame: child.frame });
+        assert.equal(
+          f.hit(
+            'Page.frameNavigated',
+            (p) => p.frame?.id === 'live' && p.frame.securityOrigin === origin
+          ),
+          true
+        );
+        origin = undefined;
+        child.frame.securityOrigin = '';
+        child.frame.loaderId = 'unreadable';
+        f.setTree(tree);
+        await f.emit('Page.frameNavigated', { frame: child.frame });
+        assert.ok((await f.command('Page.createIsolatedWorld', { frameId: 'live' })).error);
+        origin = 'https://ordinary.test';
+        const seen = await f.command('Page.getFrameTree');
+        assert.equal(seen.result.frameTree.childFrames[0].frame.securityOrigin, origin);
+        assert.ok((await f.command('Page.createIsolatedWorld', { frameId: 'live' })).result);
+        origin = new URL(VAULT).origin;
+        child.frame.securityOrigin = '://';
+        child.frame.loaderId = 'verified-vault';
+        f.setTree(tree);
+        await f.emit('Page.frameNavigated', { frame: child.frame });
+        assert.ok((await f.command('Page.createIsolatedWorld', { frameId: 'live' })).error);
+      }
     );
-    await fixture.emit('Page.frameNavigated', { frame: frame('late', SIBLING, 'root') });
+  }
+
+  test(
+    transport +
+      ': an ordinary response with a sensitive callback header is paused but its body remains refused',
+    async (t) => {
+      const f = await open(transport, rootOnly());
+      t.after(f.close);
+      const req = 'ordinary-owner',
+        pauseId = 'sensitive-response';
+      await f.command('Fetch.enable', {
+        patterns: [{ urlPattern: '*', requestStage: 'Response' }],
+      });
+      await f.emit('Network.requestWillBeSent', sent(req, 'root', SIBLING, 'Script'));
+      const response = received(req, 'root', SIBLING, 'Script');
+      response.response.headers.location = VAULT;
+      await f.emit('Network.responseReceived', response);
+      await f.emit('Fetch.requestPaused', {
+        ...paused(pauseId, 'root', SIBLING),
+        networkId: req,
+        responseStatusCode: 302,
+        responseHeaders: [{ name: 'Location', value: VAULT }],
+      });
+      assert.equal(
+        f.hit('Fetch.requestPaused', (p) => p.requestId === pauseId),
+        true
+      );
+      assert.ok((await f.command('Fetch.getResponseBody', { requestId: pauseId })).error);
+      assert.ok((await f.command('Network.getResponseBody', { requestId: req })).error);
+    }
+  );
+
+  test(
+    transport +
+      ': a socket payload requires an observed ordinary request even when the endpoint is ordinary',
+    async (t) => {
+      const f = await open(transport, rootOnly());
+      t.after(f.close);
+      const packet = { opcode: 1, mask: false, payloadData: 'ordinary message' };
+      for (const method of ['Network.webSocketFrameReceived', 'Network.webSocketFrameSent']) {
+        await f.emit(method, { requestId: 'pre-existing', response: packet });
+        assert.equal(
+          f.hit(method, (p) => p.requestId === 'pre-existing'),
+          false
+        );
+      }
+      await f.emit('Network.webSocketCreated', {
+        requestId: 'observed',
+        url: 'wss://ordinary.test/echo',
+        initiator: { type: 'script', url: GRAND },
+      });
+      for (const method of ['Network.webSocketFrameReceived', 'Network.webSocketFrameSent']) {
+        await f.emit(method, { requestId: 'observed', response: packet });
+        assert.equal(
+          f.hit(
+            method,
+            (p) => p.requestId === 'observed' && p.response.payloadData === packet.payloadData
+          ),
+          true
+        );
+      }
+    }
+  );
+
+  test(
+    transport + ': a new context binds to the new loader while the inheriting frame origin is read',
+    async (t) => {
+      let enter, finish;
+      const entered = new Promise((r) => {
+        enter = r;
+      });
+      const answer = new Promise((r) => {
+        finish = r;
+      });
+      const f = await open(transport, rootOnly(), () => {
+        enter();
+        return answer;
+      });
+      t.after(f.close);
+      const tree = rootOnly();
+      tree.frame = {
+        ...tree.frame,
+        url: 'about:blank',
+        securityOrigin: '://',
+        loaderId: 'fresh-blank',
+      };
+      f.setTree(tree);
+      const committing = f.emit('Page.frameNavigated', { frame: tree.frame });
+      await entered;
+      await f.emit('Runtime.executionContextCreated', context(12, 'root', 'https://ordinary.test'));
+      finish('https://ordinary.test');
+      await committing;
+      const result = await f.command('Runtime.evaluate', {
+        contextId: 12,
+        expression: '6 * 7',
+        returnByValue: true,
+      });
+      assert.equal(result.result?.result?.value, 42, JSON.stringify(result));
+    }
+  );
+
+  test(
+    transport + ': Fetch-only pauses match on an ordinary page without a prior Network observation',
+    async (t) => {
+      const f = await open(transport, rootOnly());
+      t.after(f.close);
+      await f.command('Fetch.enable', {
+        patterns: [{ urlPattern: '*', requestStage: 'Response' }],
+      });
+      for (const [i, frameId] of ['root', 'unseen', undefined].entries()) {
+        const p = { ...paused('fetch-only-' + i, frameId, SIBLING), responseStatusCode: 200 };
+        if (!frameId) delete p.frameId;
+        await f.emit('Fetch.requestPaused', p);
+        assert.equal(
+          f.hit('Fetch.requestPaused', (q) => q.requestId === p.requestId),
+          true
+        );
+      }
+    }
+  );
+
+  for (const owner of ['prior protected document', 'unseen', 'absent']) {
+    test(
+      transport +
+        ': ' +
+        owner +
+        ' does not authorize a subresource response, ExtraInfo, pause or body',
+      async (t) => {
+        const f = await open(transport, rootOnly());
+        t.after(f.close);
+        await showMid(f);
+        const id = 'ownership',
+          frameId = owner === 'absent' ? undefined : 'inner';
+        if (owner === 'prior protected document') {
+          await f.emit('Page.frameAttached', { frameId, parentFrameId: 'mid' });
+          await f.emit('Network.requestWillBeSent', sent(id, frameId, SIBLING, 'Script'));
+          await f.emit('Page.frameNavigated', { frame: frame(frameId, GRAND, 'mid') });
+        }
+        await f.command('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+        const response = received(id, frameId, SIBLING, 'Script');
+        const pause = {
+          ...paused('pause', frameId, SIBLING),
+          networkId: owner === 'prior protected document' ? id : 'independent-pause',
+        };
+        if (!frameId) {
+          delete response.frameId;
+          delete pause.frameId;
+        }
+        await f.emit('Fetch.requestPaused', pause);
+        await f.emit('Network.responseReceivedExtraInfo', extra(id));
+        await f.emit('Network.responseReceived', response);
+        assert.equal(
+          f.hit('Fetch.requestPaused', (p) => p.requestId === 'pause'),
+          false
+        );
+        for (const method of ['Network.responseReceived', 'Network.responseReceivedExtraInfo'])
+          assert.equal(
+            f.hit(method, (p) => p.requestId === id),
+            false,
+            method
+          );
+        assert.ok((await f.command('Network.getResponseBody', { requestId: id })).error);
+        assert.ok((await f.command('Fetch.getResponseBody', { requestId: 'pause' })).error);
+      }
+    );
+  }
+
+  test(`${transport}: an observed child does not wait for parent classification`, async (t) => {
+    const f = await open(transport, rootOnly());
+    t.after(f.close);
+    await showMid(f);
+    await f.emit('Page.frameStartedNavigating', { frameId: 'later', url: VAULT });
+    await f.emit('Page.frameNavigated', { frame: frame('grand', GRAND, 'later') });
+    await f.emit('Runtime.executionContextCreated', context(8, 'grand', 'https://ordinary.test'));
+    await f.emit('Network.responseReceived', received('now', 'grand', SIBLING, 'Script'));
     assert.equal(
-      fixture.hit('Network.responseReceived', (params) => params.requestId === 'late'),
+      f.hit('Page.frameNavigated', (p) => p.frame?.id === 'grand'),
       true
     );
     assert.equal(
-      fixture.hit('Network.responseReceivedExtraInfo', (params) => params.requestId === 'late'),
+      f.hit('Runtime.executionContextCreated', (p) => p.context?.id === 8),
       true
     );
     assert.equal(
-      fixture.hit(
-        'Page.frameNavigated',
-        (params) => params.frame?.id === 'late' && params.frame?.parentId === 'root'
-      ),
+      f.hit('Network.responseReceived', (p) => p.requestId === 'now'),
       true
     );
-    await fixture.emit('Network.responseReceived', received('doomed', 'doomed', SIBLING, 'Script'));
+    await f.emit('Page.frameNavigated', { frame: frame('later', VAULT, 'root') });
     assert.equal(
-      fixture.hit('Network.responseReceived', (params) => params.requestId === 'doomed'),
-      false
-    );
-    await fixture.emit('Page.frameNavigated', { frame: frame('doomed', SIBLING, 'mid') });
-    assert.equal(
-      fixture.hit('Network.responseReceived', (params) => params.requestId === 'doomed'),
-      false
-    );
-    assert.equal(
-      fixture.hit('Page.frameNavigated', (params) => params.frame?.id === 'doomed'),
+      f.hit('Page.frameNavigated', (p) => p.frame?.id === 'later'),
       false
     );
   });
@@ -503,6 +649,7 @@ for (const transport of ['seven', 'six-bridge']) {
   test(`${transport}: an ordinary parent and its local child stay visible`, async (t) => {
     const fixture = await open(transport, rootOnly());
     t.after(fixture.close);
+    await fixture.emit('Network.requestWillBeSent', sent('early', 'early', SIBLING, 'Script'));
     await fixture.emit('Network.responseReceived', received('early', 'early', SIBLING, 'Script'));
     assert.equal(
       fixture.hit('Network.responseReceived', (params) => params.requestId === 'early'),
@@ -568,6 +715,8 @@ for (const transport of ['seven', 'six-bridge']) {
   test(`${transport}: an ordinary child document still reaches the client`, async (t) => {
     const fixture = await open(transport, rootOnly());
     t.after(fixture.close);
+    await fixture.emit('Page.frameAttached', { frameId: 'child', parentFrameId: 'root' });
+    await fixture.emit('Network.requestWillBeSent', sent('child-doc', 'child', CHILD, 'Document'));
     fixture.prepareChild('child');
     await fixture.emit(
       'Network.responseReceived',
@@ -622,22 +771,6 @@ test('six-bridge: an isolated extension world stays hidden and the tab stays ope
 });
 
 for (const transport of ['seven', 'six-bridge']) {
-  test(`${transport}: attach before navigate keeps the grandchild hidden`, async (t) => {
-    const fixture = await open(transport, rootOnly());
-    t.after(fixture.close);
-    await showMidChromeOrder(fixture);
-    await fixture.emit('Page.frameAttached', { frameId: 'grand', parentFrameId: 'mid' });
-    await fixture.emit('Page.frameNavigated', { frame: frame('grand', GRAND, 'mid') });
-    assert.equal(
-      fixture.hit('Page.frameAttached', (params) => params.frameId === 'grand'),
-      false
-    );
-    assert.equal(
-      fixture.hit('Page.frameNavigated', (params) => params.frame?.id === 'grand'),
-      false
-    );
-  });
-
   test(`${transport}: an ordinary child's attach still reaches the client`, async (t) => {
     const fixture = await open(transport, rootOnly());
     t.after(fixture.close);
@@ -689,10 +822,12 @@ for (const transport of ['seven', 'six-bridge']) {
     t.after(fixture.close);
     await showMid(fixture);
     await fixture.emit('Page.frameAttached', { frameId: 'grand', parentFrameId: 'mid' });
-    await fixture.emit('Page.frameNavigated', { frame: frame('grand', GRAND, 'mid') });
+    await fixture.emit('Page.frameNavigated', {
+      frame: { ...frame('grand', SRCDOC, 'mid'), securityOrigin: new URL(VAULT).origin },
+    });
     await fixture.emit(
       'Runtime.executionContextCreated',
-      context(3, 'grand', 'https://ordinary.test')
+      context(3, 'grand', new URL(VAULT).origin)
     );
     assert.equal(
       fixture.hit(
@@ -741,154 +876,19 @@ for (const transport of ['seven', 'six-bridge']) {
     assert.equal(evaluated.error !== undefined, true);
   });
 
-  test(`${transport}: a held context dropped when the parent commits protected stays hidden`, async (t) => {
-    const fixture = await open(transport, rootOnly());
-    t.after(fixture.close);
-    await fixture.emit('Page.frameAttached', { frameId: 'mid', parentFrameId: 'root' });
+  test(`${transport}: an unattributed subresource response does not acquire an ordinary initiator retroactively`, async (t) => {
+    const f = await open(transport, rootOnly());
+    t.after(f.close);
+    await showMid(f);
+    await f.emit('Network.responseReceived', received('unattributed', 'unseen', SIBLING, 'Script'));
+    await f.emit('Network.responseReceivedExtraInfo', extra('unattributed'));
+    await f.emit('Page.frameNavigated', { frame: frame('unseen', GRAND, 'mid') });
     assert.equal(
-      fixture.hit('Page.frameAttached', (params) => params.frameId === 'mid'),
-      true
-    );
-    await fixture.emit('Page.frameStartedNavigating', { frameId: 'mid', url: VAULT });
-    await fixture.emit(
-      'Runtime.executionContextCreated',
-      context(9, 'grand', 'https://ordinary.test')
-    );
-    assert.equal(
-      fixture.hit(
-        'Runtime.executionContextCreated',
-        (params) => params.context?.auxData?.frameId === 'grand'
-      ),
-      false
-    );
-    await fixture.emit('Page.frameNavigated', { frame: frame('mid', VAULT, 'root') });
-    assert.equal(
-      fixture.hit('Page.frameNavigated', (params) => params.frame?.id === 'mid'),
-      false
-    );
-    await fixture.emit('Page.frameAttached', { frameId: 'grand', parentFrameId: 'mid' });
-    assert.equal(
-      fixture.hit('Page.frameAttached', (params) => params.frameId === 'grand'),
+      f.hit('Network.responseReceived', (p) => p.requestId === 'unattributed'),
       false
     );
     assert.equal(
-      fixture.hit(
-        'Runtime.executionContextCreated',
-        (params) => params.context?.auxData?.frameId === 'grand'
-      ),
-      false
-    );
-    await fixture.emit('Runtime.consoleAPICalled', {
-      type: 'log',
-      args: [{ type: 'string', value: 'secret' }],
-      executionContextId: 9,
-    });
-    await fixture.emit('Runtime.exceptionThrown', {
-      exceptionDetails: {
-        text: 'boom',
-        executionContextId: 9,
-        url: `${GRAND}/x.js`,
-      },
-    });
-    await fixture.emit('Debugger.scriptParsed', {
-      scriptId: '9',
-      url: `${GRAND}/x.js`,
-      executionContextId: 9,
-    });
-    assert.equal(
-      fixture.hit('Runtime.consoleAPICalled', (params) => params.executionContextId === 9),
-      false
-    );
-    assert.equal(
-      fixture.hit(
-        'Runtime.exceptionThrown',
-        (params) => params.exceptionDetails?.executionContextId === 9
-      ),
-      false
-    );
-    assert.equal(
-      fixture.hit('Debugger.scriptParsed', (params) => params.executionContextId === 9),
-      false
-    );
-    const evaluated = await fixture.command('Runtime.evaluate', {
-      expression: '1',
-      contextId: 9,
-      returnByValue: true,
-    });
-    assert.equal(evaluated.error !== undefined, true);
-  });
-
-  test(`${transport}: an unresolved chain stays held until the parent commits protected`, async (t) => {
-    const fixture = await open(transport, rootOnly());
-    t.after(fixture.close);
-    await showMid(fixture);
-    await fixture.emit(
-      'Network.responseReceived',
-      received('held-chain', 'ghost-child', SIBLING, 'Script')
-    );
-    assert.equal(
-      fixture.hit('Network.responseReceived', (params) => params.requestId === 'held-chain'),
-      false
-    );
-    await fixture.emit('Page.frameAttached', {
-      frameId: 'ghost-child',
-      parentFrameId: 'ghost-parent',
-    });
-    assert.equal(
-      fixture.hit('Network.responseReceived', (params) => params.requestId === 'held-chain'),
-      false
-    );
-    assert.equal(
-      fixture.hit('Page.frameAttached', (params) => params.frameId === 'ghost-child'),
-      false
-    );
-    await fixture.emit('Page.frameNavigated', {
-      frame: frame('ghost-parent', VAULT, 'root'),
-    });
-    assert.equal(
-      fixture.hit('Network.responseReceived', (params) => params.requestId === 'held-chain'),
-      false
-    );
-    assert.equal(
-      fixture.hit('Page.frameAttached', (params) => params.frameId === 'ghost-child'),
-      false
-    );
-  });
-
-  test(`${transport}: held events stay bounded by frame count and deadline`, async (t) => {
-    t.mock.timers.enable({ apis: ['Date'] });
-    const fixture = await open(transport, rootOnly());
-    t.after(fixture.close);
-    await showMid(fixture);
-    for (let index = 0; index < 33; index++) {
-      const id = `cap-${index}`;
-      await fixture.emit(
-        'Network.responseReceived',
-        received(`cap-req-${index}`, id, `${SIBLING}/${id}`, 'Script')
-      );
-    }
-    assert.equal(
-      fixture.hit('Network.responseReceived', (params) => params.requestId === 'cap-req-0'),
-      false
-    );
-    {
-      const held = fixture.tabOf().unresolved;
-      assert.ok(held.size <= 32);
-    }
-    await fixture.emit(
-      'Network.responseReceived',
-      received('deadline-req', 'deadline-frame', `${SIBLING}/deadline`, 'Script')
-    );
-    assert.equal(
-      fixture.hit('Network.responseReceived', (params) => params.requestId === 'deadline-req'),
-      false
-    );
-    t.mock.timers.tick(10_001);
-    await fixture.emit('Page.frameNavigated', {
-      frame: frame('deadline-frame', `${SIBLING}/deadline`, 'root'),
-    });
-    assert.equal(
-      fixture.hit('Network.responseReceived', (params) => params.requestId === 'deadline-req'),
+      f.hit('Network.responseReceivedExtraInfo', (p) => p.requestId === 'unattributed'),
       false
     );
   });
@@ -898,10 +898,12 @@ for (const transport of ['seven', 'six-bridge']) {
     t.after(fixture.close);
     await showMid(fixture);
     await fixture.emit('Page.frameAttached', { frameId: 'grand', parentFrameId: 'mid' });
-    await fixture.emit('Page.frameNavigated', { frame: frame('grand', GRAND, 'mid') });
+    await fixture.emit('Page.frameNavigated', {
+      frame: { ...frame('grand', SRCDOC, 'mid'), securityOrigin: new URL(VAULT).origin },
+    });
     await fixture.emit(
       'Runtime.executionContextCreated',
-      context(3, 'grand', 'https://ordinary.test')
+      context(3, 'grand', new URL(VAULT).origin)
     );
     fixture.setTree(nested());
     const doc = await fixture.command('DOM.getDocument', { frameId: 'grand', depth: -1 });

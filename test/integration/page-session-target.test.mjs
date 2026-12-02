@@ -49,7 +49,9 @@ async function bundle(entry) {
 
 const six = await bundle('six/extension/bridge-sw.ts');
 
-function answer(tabId, method) {
+const popupOrigins = new Map();
+
+function answer(tabId, method, params = {}) {
   const tab = tabs.get(tabId);
   if (method === 'Target.autoAttachRelated') throw new Error(NOT_ALLOWED);
   if (method === 'Page.getFrameTree' || method === 'Page.getResourceTree') {
@@ -59,12 +61,15 @@ function answer(tabId, method) {
           id: `ROOT${tabId}`,
           loaderId: 'L1',
           url: tab.url,
-          securityOrigin: new URL(tab.url).origin,
+          securityOrigin: popupOrigins.get(tabId) ?? new URL(tab.url).origin,
           mimeType: 'text/html',
         },
       },
     };
   }
+  if (method === 'Runtime.evaluate' && params.expression === '[self.origin, document.title]')
+    return { result: { value: [popupOrigins.get(tabId), tab.title] } };
+  if (method === 'Page.createIsolatedWorld') return { executionContextId: 10 };
   if (method === 'Page.getNavigationHistory') {
     return { currentIndex: 0, entries: [{ id: 1, url: tab.url, title: tab.title }] };
   }
@@ -123,7 +128,7 @@ async function sixBridge() {
     getTab: async (tabId) => tabs.get(tabId),
     sendDebuggerCommand: async (tabId, method, params) => {
       sent.push({ tabId, method, params });
-      return answer(tabId, method);
+      return answer(tabId, method, params);
     },
   });
   await six.handleBridgePortConnect(port, deps);
@@ -177,6 +182,51 @@ async function sixBridge() {
     },
   };
 }
+
+test('six-bridge titles use the blank popup principal, not the containing tab of its creator frame', async (t) => {
+  const live = await sixBridge();
+  t.after(live.close);
+  const ordinaryCreator = { tabId: 1, frameId: 0, securityOrigin: 'https://ordinary.test' };
+  const vaultCreator = { tabId: 1, frameId: 12, securityOrigin: 'https://vault.sliccy.ai' };
+  for (const [id, creator] of [
+    [4, ordinaryCreator],
+    [5, vaultCreator],
+  ]) {
+    tabs.set(id, {
+      id,
+      openerTabId: creator.tabId,
+      url: 'about:blank',
+      title: 'frame ' + creator.frameId,
+    });
+    popupOrigins.set(id, creator.securityOrigin);
+    t.after(() => {
+      tabs.delete(id);
+      popupOrigins.delete(id);
+    });
+  }
+  tabs.set(6, { id: 6, openerTabId: 120 });
+  t.after(() => tabs.delete(6));
+  async function titles() {
+    const reply = await live.send('Target.getTargets', {});
+    assert.equal(reply.error, undefined);
+    return new Map(reply.result.targetInfos.map((info) => [info.targetId, info.title]));
+  }
+  const before = await titles();
+  assert.equal(before.get('4'), 'about:blank');
+  assert.equal(before.get('5'), 'about:blank');
+  assert.equal(before.get('6'), 'about:blank');
+  assert.equal(
+    (await live.send('Target.getTargetInfo', { targetId: '5' })).result.targetInfo.title,
+    'about:blank'
+  );
+  const attached = await live.send('Target.attachToTarget', { targetId: '4', flatten: true });
+  assert.ok(attached.result?.sessionId);
+  const after = await titles();
+  assert.equal(after.get('4'), 'frame 0');
+  assert.equal(after.get('5'), 'about:blank');
+  const denied = await live.send('Target.attachToTarget', { targetId: '5', flatten: true });
+  assert.equal(denied.error, PROTECTED + ' (the tab could not be guarded)');
+});
 
 test('six-bridge: a page session refuses Target.autoAttachRelated and sends nothing to the debugger', async () => {
   const live = await sixBridge();

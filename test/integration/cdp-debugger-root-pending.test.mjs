@@ -38,7 +38,7 @@ async function placedChild(fixture) {
     tab,
     {
       frame: { id: 'root' },
-      childFrames: [{ frame: { id: 'child', url: '', securityOrigin: '://' } }],
+      childFrames: [{ frame: { id: 'child', url: '', securityOrigin: '' } }],
     },
     tab.frameEvents
   );

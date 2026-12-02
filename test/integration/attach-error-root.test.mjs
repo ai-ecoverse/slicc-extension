@@ -68,6 +68,21 @@ function errorTree(unreachable, opts = {}) {
   return { frameTree: { frame } };
 }
 
+function nativeRoot(opts) {
+  return opts.noNative
+    ? []
+    : [
+        {
+          frameId: 0,
+          parentFrameId: -1,
+          url: opts.navUrl ?? failed,
+          errorOccurred: true,
+          documentId: 'D',
+          documentLifecycle: 'active',
+        },
+      ];
+}
+
 async function sevenAttach(reads, opts = {}) {
   let n = 0;
   const forwarded = [];
@@ -89,17 +104,8 @@ async function sevenAttach(reads, opts = {}) {
     },
     windows: { onRemoved: event() },
     webNavigation: {
-      getAllFrames: async () => [
-        {
-          frameId: 0,
-          parentFrameId: -1,
-          url: opts.navUrl ?? failed,
-          errorOccurred: true,
-          documentId: 'D',
-          documentLifecycle: 'active',
-        },
-      ],
-      getFrame: async () => ({ errorOccurred: true, url: opts.navUrl ?? failed }),
+      getAllFrames: async () => nativeRoot(opts),
+      getFrame: async () => nativeRoot(opts)[0] ?? null,
       onCreatedNavigationTarget: event(),
       onCommitted: event(),
     },
@@ -197,6 +203,8 @@ async function sevenAttach(reads, opts = {}) {
 }
 
 async function sixAttach(reads, opts = {}) {
+  const previous = chrome.webNavigation.getAllFrames;
+  chrome.webNavigation.getAllFrames = async () => nativeRoot(opts);
   six.__clearTabShieldsForTest();
   six.__clearWelcomedLeaderPortsForTest();
   let n = 0;
@@ -324,6 +332,7 @@ async function sixAttach(reads, opts = {}) {
   }
   for (const f of listeners.disc) f();
   six.__clearTabShieldsForTest();
+  chrome.webNavigation.getAllFrames = previous;
   return out;
 }
 
@@ -409,13 +418,23 @@ for (const transport of ['seven', 'six-bridge']) {
     assertRefused(out);
   });
 
-  test(`${transport}: missing unreachableUrl on error root is refused`, async () => {
-    const out = await run(() => ({ url: ordinary, title: 'start', status: 'complete' }), {
-      unreachable: undefined,
-      tree: errorTree(undefined),
-    });
-    assertRefused(out);
-  });
+  for (const [evidence, opts, hidden] of [
+    ['ordinary', { navUrl: ordinaryFailed }, false],
+    ['absent', { noNative: true }, false],
+    ['protected', { navUrl: failed }, true],
+  ]) {
+    test(
+      transport + ': missing unreachableUrl preserves ' + evidence + ' native evidence',
+      async () => {
+        const out = await run(() => ({ url: ordinary, title: 'start', status: 'complete' }), {
+          ...opts,
+          tree: errorTree(undefined),
+        });
+        if (hidden) assertRefused(out);
+        else assertAttached(out);
+      }
+    );
+  }
 
   test(`${transport}: unparseable unreachableUrl on error root is refused`, async () => {
     const out = await run(() => ({ url: ordinary, title: 'start', status: 'complete' }), {
@@ -1053,7 +1072,12 @@ for (const transport of ['seven', 'six-bridge']) {
       },
       'Target.getTargetInfo'
     );
-    assert.equal(plain.targetInfo.title, '');
+    assert.equal(plain.targetInfo.title, 'Missing page');
+    const ordinaryHost = redact(
+      { targetInfo: { ...plain.targetInfo, title: 'ordinary.test' } },
+      'Target.getTargetInfo'
+    );
+    assert.equal(ordinaryHost.targetInfo.title, 'ordinary.test');
   });
 
   test(`${transport}: error-document context and DOM name do not carry a failed host`, () => {
@@ -1245,7 +1269,7 @@ for (const transport of ['seven', 'six-bridge']) {
     assert.equal(evaluated.result.value[0].name, 'Docs');
   });
 
-  test(`${transport}: windowName and sibling name carriers omit on protected or unproven`, () => {
+  test(`${transport}: windowName and sibling name carriers omit when they name a protected host`, () => {
     const opened = redact(
       { url: failed, windowName: host, windowFeatures: 'noopener' },
       'Page.windowOpen'
