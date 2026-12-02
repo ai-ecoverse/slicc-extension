@@ -353,7 +353,12 @@ for (const transport of transports) {
             guarded: await probe(`${origin}/inner?k=SECRET`, true),
           };
         },
-        { start: ordinary, origin, refusal: "slicc: refused: target is on seven's origin" }
+        {
+          start: ordinary,
+          origin,
+          refusal:
+            'slicc: refused: this page or frame is protected and cannot be read or controlled.',
+        }
       );
       t.diagnostic(`${transport} ${target} whole tab: ${JSON.stringify(run)}`);
       assert.equal(run.control.visible, true, 'control tab in front');
@@ -367,12 +372,20 @@ for (const transport of transports) {
       assert.equal(run.guarded.after, 4, 'the session stays');
       assert.deepEqual(
         run.guarded.screenshot,
-        { error: "slicc: refused: target is on seven's origin", bytes: 0 },
+        {
+          error:
+            'slicc: refused: this page or frame is protected and cannot be read or controlled.',
+          bytes: 0,
+        },
         'the screenshot of the tab is refused'
       );
       assert.deepEqual(
         run.guarded.mouse,
-        { error: "slicc: refused: target is on seven's origin", answered: false },
+        {
+          error:
+            'slicc: refused: this page or frame is protected and cannot be read or controlled.',
+          answered: false,
+        },
         'input to the tab is refused'
       );
     });
@@ -802,7 +815,7 @@ test('S7-3: getTargetInfo, discovery events, becomes-protected targetDestroyed, 
   assert.equal(answer.destroyed, true, 'a tab that becomes protected is announced as protected');
   assert.equal(
     answer.popupDetached.error,
-    "slicc: refused: target is on seven's origin",
+    'slicc: refused: this page or frame is protected and cannot be read or controlled.',
     'and it can no longer be attached'
   );
   assert.equal(
@@ -872,7 +885,11 @@ test('S7 createTarget refuses blob: and view-source: URLs over seven and the vau
     return out;
   });
   for (const [url, error] of Object.entries(answer)) {
-    assert.equal(error, "slicc: refused: target is on seven's origin", url);
+    assert.equal(
+      error,
+      'slicc: refused: this page or frame is protected and cannot be read or controlled.',
+      url
+    );
   }
 });
 
@@ -1082,7 +1099,7 @@ for (const transport of transports) {
   });
 }
 
-const unparseable = "slicc: refused: slicc can't parse this URL, so it could be a protected page";
+const unparseable = 'slicc: refused: this URL could not be parsed. Use a valid absolute URL.';
 
 for (const transport of transports) {
   test(`${transport} C8.unparseable: cookie commands naming a URL that does not parse are refused; the same commands work on an ordinary URL`, async (t) => {

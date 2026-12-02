@@ -1,4 +1,5 @@
 import type { CDPPayload } from '@slicc/shared-ts';
+import { guard } from '../../extension/guard.js';
 
 type Ids = { has(id: unknown): boolean };
 
@@ -67,7 +68,7 @@ const REALM_READS = new Set([
 
 export function inheritedDocument(frame: CDPPayload): boolean {
   const url = frame['url'];
-  return !url || (typeof url === 'string' && /^about:(?:blank|srcdoc)(?:[?#]|$)/i.test(url));
+  return guard.inheriting(typeof url === 'string' ? url : '');
 }
 
 export function needsOrigin(frame: CDPPayload): boolean {

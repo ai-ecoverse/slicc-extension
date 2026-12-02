@@ -3,6 +3,7 @@ import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { transformSync } from 'esbuild';
 import { isMain } from './is-main.mjs';
 import { stampPageVersion } from './page-version.mjs';
 
@@ -127,18 +128,30 @@ function main() {
   syncRules(join(ext, 'rules.json'), seven);
   const data = JSON.stringify(seven);
   writeFileSync(join(ext, 'seven.js'), `export const seven = ${data};\n`);
+  const matcher = require.resolve('@ai-ecoverse/slicc-browsers/protected.mjs');
+  const { code } = transformSync(readFileSync(matcher, 'utf8'), {
+    format: 'iife',
+    globalName: 'sliccGuard',
+    minify: true,
+    legalComments: 'none',
+    target: 'esnext',
+  });
   for (const gate of ['seven-gate.js', 'seven-gate-main.js']) {
-    writeFileSync(join(ext, gate), `globalThis.__sliccSeven = ${data};\n`);
+    writeFileSync(
+      join(ext, gate),
+      `globalThis.__sliccSeven = {};\nglobalThis.__sliccSeven.allowed = (() => {${code}return sliccGuard.engine().urlClass(location.href).role === 'seven';})();\n`
+    );
   }
+  writeFileSync(
+    join(ext, 'init-guard.js'),
+    `export const bundledMatcher = ${JSON.stringify(code)};\n`
+  );
   stampPageVersion(ext, manifest.version);
   writeFileSync(
     join(ext, 'protected-rules.js'),
-    `export const protectedRules = ${JSON.stringify(catalog.protectedOrigins)};\n`
+    `import { guard } from './guard.js';\nexport const protectedRules = { ...${JSON.stringify(catalog.protectedOrigins)}, refusal: guard.refusal('surface.protected'), unparseableRefusal: guard.refusal('url.invalid'), extensionFrames: { ...${JSON.stringify(catalog.protectedOrigins.extensionFrames)}, shownRefusal: guard.refusal('extension.shown'), presentRefusal: guard.refusal('extension.present') } };\n`
   );
-  copyFileSync(
-    require.resolve('@ai-ecoverse/slicc-browsers/protected.mjs'),
-    join(ext, 'protected.mjs')
-  );
+  copyFileSync(matcher, join(ext, 'protected.mjs'));
   process.stdout.write(
     `seven from @ai-ecoverse/slicc-browsers@${version}: excluded ${seven.excludedLabels.join(', ')}; prefixes ${seven.excludedLabelPrefixes.join(', ')}\n`
   );

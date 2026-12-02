@@ -15,14 +15,16 @@ const entry = {
   seven: 'https://seven.sliccy.ai/',
   'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
-const WORLD = 'slicc: refused: that execution context belongs to a browser extension';
+const WORLD =
+  'slicc: refused: this execution context belongs to a browser extension. Use a page context.';
 const UNSEEN =
-  'slicc: refused: that execution context or object is not exposed to browser automation';
+  'slicc: refused: this session has no record of that request. Use a request ID reported to this session.';
 const PROFILED =
-  'slicc: refused: a browser extension runs scripts in this page, and profiling it would expose them';
+  'slicc: refused: this profile could include an extension’s scripts. Profile only an isolated, ordinary context.';
 const FRAME =
-  "slicc: refused: another browser extension has a frame in this tab, and Chrome doesn't let one extension debug another's frames; reload the tab, which clears that frame until the extension adds it again, or drive the tab through the linked slicc CLI";
-const PROTECTED = "slicc: refused: target is on seven's origin";
+  'slicc: refused: this browser connection cannot address another extension’s frame. Choose a different frame.';
+const PROTECTED =
+  'slicc: refused: this page or frame is protected and cannot be read or controlled.';
 const fixture = `chrome-extension://${fixtureId}`;
 
 async function client(t, transport) {

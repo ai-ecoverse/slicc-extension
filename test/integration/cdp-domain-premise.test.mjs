@@ -3,14 +3,13 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
-import { strictGuard } from '../../extension/shield.js';
 
 const vectors = JSON.parse(
   await readFile(new URL(import.meta.resolve('@ai-ecoverse/slicc-browsers/protected.json')))
 );
 
 test('the extension classifier judges every shared premise origin and page as the corpus does', () => {
-  const guard = strictGuard(protectedOrigins(protectedRules, vectors.origins), protectedRules);
+  const guard = protectedOrigins(protectedRules, vectors.origins);
   const cases = vectors.urls.filter((vector) => vector.url.endsWith('/cdp-premise'));
   assert.equal(cases.length, 12);
   const ordinary = cases.filter((item) => !item.protected).map((item) => item.url);

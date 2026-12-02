@@ -179,7 +179,7 @@ test('an IMS credential origin without sign-in markers stays an unprotected erro
 test('a same-process error frame is classified from its local unreachable URL', async (t) => {
   for (const [unreachableUrl, errorProtected] of [
     [ORDINARY_FAILED, false],
-    ['https://vault.sliccy.ai/LOCAL_VAULT_CANARY', true],
+    ['https://vault.sliccy.ai/LOCAL_VAULT_CANARY', false],
   ]) {
     const fixture = await fixtureFor(t, {
       frames: [root(), native(7, ORDINARY_FAILED, true)],
@@ -200,10 +200,6 @@ const encoded = (text, rounds) => {
 };
 
 const PROTECTED = [
-  'https://vault.sliccy.ai/VAULT_URL_CANARY',
-  'http://vault.sliccy.ai/VAULT_URL_CANARY',
-  'https://vault-preview.sliccy.ai/VAULT_URL_CANARY',
-  'https://seven.sliccy.ai/os/SEVEN_URL_CANARY',
   'https://refused.test/authorize?redirect_uri=MARKER_CANARY',
   'https://refused.test/authorize?x=1#client_id=MARKER_CANARY',
   'https://refused.test/AUTH/Callback?code=MARKER_CANARY',
@@ -218,6 +214,10 @@ const PROTECTED = [
 ];
 
 const UNPROTECTED = [
+  'https://vault.sliccy.ai/VAULT_URL_CANARY',
+  'http://vault.sliccy.ai/VAULT_URL_CANARY',
+  'https://vault-preview.sliccy.ai/VAULT_URL_CANARY',
+  'https://seven.sliccy.ai/os/SEVEN_URL_CANARY',
   'about:blank',
   'about:srcdoc',
   'data:text/html,DATA_CANARY',
@@ -320,7 +320,7 @@ test('an unrelated child read failure does not change a known ordinary error ver
 });
 
 test('a protected failed URL is attributed by URL, not child enumeration order', async (t) => {
-  const protectedUrl = 'https://vault.sliccy.ai/error';
+  const protectedUrl = 'https://vault.sliccy.ai/auth/callback';
   const fixture = await fixtureFor(t, {
     frames: [root(), native(7, ORDINARY_FAILED, true), native(8, protectedUrl, true)],
     children: [
@@ -345,7 +345,7 @@ test('placement refuses an ambiguous attribution rather than guessing which nati
       {
         sessionId: 'second-session',
         target: 'SECOND_TARGET',
-        tree: errorRoot('SECOND_TARGET', 'https://vault.sliccy.ai/SECOND_CANARY'),
+        tree: errorRoot('SECOND_TARGET', 'https://vault.sliccy.ai/auth/callback?SECOND_CANARY'),
       },
     ],
   });

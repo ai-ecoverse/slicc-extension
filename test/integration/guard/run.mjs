@@ -4,6 +4,7 @@ import { createHash, createPublicKey } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { engine } from '@ai-ecoverse/slicc-browsers/engine';
 import { fixtureServer } from '@ai-ecoverse/slicc-browsers/fixture';
 import { waitFor } from '@ai-ecoverse/slicc-browsers/guard-driver.mjs';
 import { run } from '@ai-ecoverse/slicc-browsers/guard-runner';
@@ -378,6 +379,7 @@ export async function runGuard(transport, variant) {
   }
   const { results, tally, seconds } = swept;
   const summary = report(set, results, sha, transport);
+  summary.line += ` engine=${engine().info().digest}`;
   const problems = strict(summary);
   const out = new URL('../../../artifacts/guard/', import.meta.url);
   await mkdir(out, { recursive: true });

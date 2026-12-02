@@ -32,6 +32,7 @@ import {
 } from './leader-document.js';
 import { tabHasProtectedFrame } from './protected-frames-sw.js';
 import {
+  inheritsOrigin,
   isProtectedTab,
   isProtectedTarget,
   isProtectedUrl,
@@ -160,7 +161,7 @@ async function confirmFailure(tabId: number, deps: BridgeSwDeps): Promise<void> 
 }
 
 async function protectedNow(tabId: number, deps: BridgeSwDeps): Promise<boolean> {
-  return isProtectedTab(failedView(tabId, await deps.getTab(tabId)), deps.getTab);
+  return isProtectedTab(failedView(tabId, await deps.getTab(tabId)));
 }
 
 async function guardedTab(params: CDPPayload, deps: BridgeSwDeps): Promise<number> {
@@ -544,7 +545,6 @@ async function ensureTabShield(tabId: number, deps: BridgeSwDeps): Promise<void>
     },
     failuresOf(tabId),
     () => deps.getTab(tabId),
-    (id) => deps.getTab(id),
     () => chrome.webNavigation.getAllFrames({ tabId })
   );
   tabShields.set(tabId, shield);
@@ -1076,14 +1076,9 @@ function switchRuntime(method: string, tabId: number, state: PortState, shield: 
   }
 }
 
-async function targetSummary(
-  tabId: number,
-  tab: ChromeTab,
-  info: CDPPayload,
-  deps: BridgeSwDeps
-): Promise<CDPPayload> {
-  if (await isProtectedTab(tab, deps.getTab)) return redacted(info);
-  if (isProtectedTarget(info['url'] as string, false, 'unknown')) {
+async function targetSummary(tabId: number, tab: ChromeTab, info: CDPPayload): Promise<CDPPayload> {
+  if (isProtectedTab(tab)) return redacted(info);
+  if (inheritsOrigin(info['url'] as string)) {
     const shield = tabShields.get(tabId);
     return shield ? shield.popupInfo(info) : redacted(info);
   }
@@ -1107,7 +1102,7 @@ async function cdpGetTargets(
           attached: false,
           active: t.id === activeId,
         };
-        return { ...info, ...(await targetSummary(t.id, t, info, deps)) };
+        return { ...info, ...(await targetSummary(t.id, t, info)) };
       })
   );
   return { targetInfos } as BridgeTargetGetTargetsResult;
@@ -1175,7 +1170,7 @@ async function cdpAttachToTarget(
     throw new Error(PROTECTED_REFUSAL);
   }
   const viewed = failedView(tabId, tab) ?? tab;
-  if (await isProtectedTab(viewed, deps.getTab)) {
+  if (isProtectedTab(viewed)) {
     await abortOwnedAttach(tabId, state, deps);
     throw new Error(PROTECTED_REFUSAL);
   }
@@ -1194,7 +1189,7 @@ async function cdpAttachToTarget(
   };
   state.announce('Target.attachedToTarget', {
     sessionId,
-    targetInfo: await targetSummary(tabId, tab, info, deps),
+    targetInfo: await targetSummary(tabId, tab, info),
     waitingForDebugger: false,
   });
   return { sessionId };
@@ -1287,7 +1282,7 @@ async function cdpGetTargetInfo(params: CDPPayload, deps: BridgeSwDeps): Promise
     attached: false,
     canAccessOpener: false,
   };
-  return { targetInfo: await targetSummary(tabId, tab, info, deps) };
+  return { targetInfo: await targetSummary(tabId, tab, info) };
 }
 
 async function cdpGetWindowForTarget(

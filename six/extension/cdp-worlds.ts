@@ -1,21 +1,13 @@
 import type { CDPPayload } from '@slicc/shared-ts';
+import { guard } from '../../extension/guard.js';
 
-export const WORLD = 'slicc: refused: that execution context belongs to a browser extension';
-export const UNSEEN_CONTEXT =
-  'slicc: refused: that execution context or object is not exposed to browser automation';
-export const PROFILED =
-  'slicc: refused: a browser extension runs scripts in this page, and profiling it would expose them';
+export const WORLD = guard.refusal('world.foreign');
+export const UNSEEN_CONTEXT = guard.refusal('world.unavailable');
+export const PROFILED = guard.refusal('world.profile');
 export const RESERVED_WORLD = 'slicc: refused: that world name is reserved for the guard';
-export const EXTENSION_FRAME =
-  "slicc: refused: another browser extension has a frame in this tab, and Chrome doesn't let one extension debug another's frames; reload the tab, which clears that frame until the extension adds it again, or drive the tab through the linked slicc CLI";
+export const EXTENSION_FRAME = guard.refusal('extension.transport');
 export const ABOUT_WORLD = 'slicc-navigate';
 
-const EXTENSION_SCHEMES = [
-  'chrome-extension:',
-  'moz-extension:',
-  'safari-web-extension:',
-  'ms-browser-extension:',
-];
 const PROFILED_DOMAINS = ['Debugger.', 'DOMDebugger.', 'Profiler.', 'HeapProfiler.'];
 const OBJECT_KEY = /^(objectId|\w+ObjectId)$/;
 const OPAQUE_KEYS = new Set(['value', 'unserializableValue', 'expression', 'functionDeclaration']);
@@ -38,9 +30,7 @@ function isObj(value: unknown): value is CDPPayload {
 }
 
 export function extensionOrigin(origin: unknown): boolean {
-  if (typeof origin !== 'string') return false;
-  const lower = origin.toLowerCase();
-  return EXTENSION_SCHEMES.some((scheme) => lower.startsWith(scheme));
+  return typeof origin === 'string' && guard.extensionFrame(origin);
 }
 
 export function foreignFrameError(error: unknown): boolean {
@@ -114,7 +104,7 @@ export class Worlds {
     const aux = isObj(context['auxData']) ? context['auxData'] : {};
     const origin = typeof context['origin'] === 'string' ? context['origin'] : '';
     if (aux['isDefault'] !== true && context['name'] === ABOUT_WORLD) return 'ours';
-    if (aux['isDefault'] !== true && (extensionOrigin(origin) || protectedOrigin(origin))) {
+    if (aux['isDefault'] !== true && (guard.foreignWorld(origin) || protectedOrigin(origin))) {
       return 'foreign';
     }
     return undefined;

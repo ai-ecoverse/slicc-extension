@@ -16,7 +16,7 @@ const entry = {
   'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const extension = `chrome-extension://${extId}`;
-const refused = "slicc: refused: target is on seven's origin";
+const refused = 'slicc: refused: this page or frame is protected and cannot be read or controlled.';
 
 async function client(t, transport) {
   const page = await chrome.visit(t, entry[transport]);

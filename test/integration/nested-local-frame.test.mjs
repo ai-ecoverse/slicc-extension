@@ -253,7 +253,7 @@ async function open(transport, initial, worldOrigin = () => 'https://ordinary.te
     close = () => connection.close();
   } else {
     const failedDocuments = new Bounded(200);
-    const shield = new TabShield(send, () => {}, failedDocuments, readTab, undefined, readFrames);
+    const shield = new TabShield(send, () => {}, failedDocuments, readTab, readFrames);
     await shield.install();
     command = async (method, params = {}) => {
       try {
@@ -328,7 +328,7 @@ for (const transport of ['seven', 'six-bridge']) {
     ['sandboxed srcdoc', SRCDOC, 'null', false],
     ['opaque data', 'data:text/plain,fixture', 'null', false],
     ['ordinary error', 'chrome-error://chromewebdata/', '://', false],
-    ['protected error', 'chrome-error://chromewebdata/', '://', true],
+    ['failed protected destination', 'chrome-error://chromewebdata/', '://', false],
   ]) {
     test(`${transport}: ${label} in a vault frame follows its own security origin`, async (t) => {
       const f = await open(transport, rootOnly());
@@ -342,7 +342,7 @@ for (const transport of ['seven', 'six-bridge']) {
       const tree = nested();
       const child = node('inner', url, 'mid');
       child.frame.securityOrigin = origin;
-      if (label === 'protected error') child.frame.unreachableUrl = VAULT;
+      if (label === 'failed protected destination') child.frame.unreachableUrl = VAULT;
       child.frame.name = 'iframe label';
       tree.childFrames[0].childFrames = [child];
       f.setTree(tree);
@@ -352,7 +352,7 @@ for (const transport of ['seven', 'six-bridge']) {
       await f.emit('Network.responseReceived', received('subresource', 'inner', SIBLING, 'Script'));
       await f.emit('Network.responseReceivedExtraInfo', extra('subresource'));
       assert.equal(
-        f.hit('Page.frameNavigated', (p) => p.frame?.name === 'iframe label'),
+        f.hit('Page.frameNavigated', (p) => p.frame?.id === 'inner'),
         !hidden
       );
       assert.equal(
@@ -387,10 +387,6 @@ for (const transport of ['seven', 'six-bridge']) {
       }
       for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
         const reply = await f.command(method);
-        if (label === 'protected error') {
-          assert.match(String(reply.error), /slicc: refused:/);
-          continue;
-        }
         assert.equal(reply.error, undefined, method);
         const mid = reply.result.frameTree.childFrames[0];
         if (hidden) assert.equal(mid, undefined);
@@ -404,7 +400,7 @@ for (const transport of ['seven', 'six-bridge']) {
           assert.deepEqual(Object.keys(mid).sort(), ['childFrames', 'frame']);
           assert.deepEqual(
             mid.childFrames.map((n) => n.frame.name),
-            ['iframe label']
+            [label === 'failed protected destination' ? undefined : 'iframe label']
           );
         }
       }
@@ -439,7 +435,7 @@ for (const transport of ['seven', 'six-bridge']) {
         child.frame.loaderId = 'unreadable';
         f.setTree(tree);
         await f.emit('Page.frameNavigated', { frame: child.frame });
-        assert.ok((await f.command('Page.createIsolatedWorld', { frameId: 'live' })).error);
+        assert.ok((await f.command('Page.createIsolatedWorld', { frameId: 'live' })).result);
         origin = 'https://ordinary.test';
         const seen = await f.command('Page.getFrameTree');
         assert.equal(seen.result.frameTree.childFrames[0].frame.securityOrigin, origin);

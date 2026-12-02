@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { argv, cwd } from 'node:process';
+import { pathToFileURL } from 'node:url';
 import { stampPageVersion } from './page-version.mjs';
 
 const root = cwd();
@@ -31,9 +32,35 @@ cpSync(join(root, 'extension'), stage, {
   recursive: true,
   filter: (path) => !path.includes('_metadata'),
 });
-const sources = readdirSync(stage, { recursive: true }).filter((path) =>
-  /\.(ts|mts|cts|tsx|map)$/.test(path)
-);
+const files = readdirSync(stage, { recursive: true });
+for (const entry of [
+  'guard.js',
+  'protected.mjs',
+  'protected-rules.js',
+  'init-guard.js',
+  'six-sw.js',
+]) {
+  if (!files.includes(entry)) {
+    rmSync(stage, { recursive: true, force: true });
+    throw new Error(`pack: missing guard file ${entry}`);
+  }
+}
+try {
+  const { engine } = await import(pathToFileURL(join(stage, 'protected.mjs')));
+  const guard = engine?.();
+  if (
+    !guard ||
+    typeof guard.frameClass !== 'function' ||
+    typeof guard.targetClass !== 'function' ||
+    typeof guard.foreignWorld !== 'function'
+  ) {
+    throw new Error('pack: protected.mjs lacks the synchronous own-frame and foreign-world engine');
+  }
+} catch (error) {
+  rmSync(stage, { recursive: true, force: true });
+  throw error;
+}
+const sources = files.filter((path) => /\.(ts|mts|cts|tsx|map)$/.test(path));
 if (sources.length > 0) {
   rmSync(stage, { recursive: true, force: true });
   throw new Error(`pack: refusing to ship sources: ${sources.join(', ')}`);

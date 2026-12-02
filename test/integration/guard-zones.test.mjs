@@ -10,13 +10,12 @@ import {
   initScriptPrefix,
   PATTERN_UNANALYSABLE,
   patternProtected,
-  strictGuard,
 } from '../../extension/shield.js';
 
-const HOST = catalog.protectedOrigins.refusal;
-const SYNTAX = catalog.protectedOrigins.unparseableRefusal;
-const INIT = 'slicc: refused: init script on a protected origin';
-const guard = strictGuard(protectedOrigins(protectedRules), protectedRules);
+const HOST = catalog.refusals['surface.protected'];
+const SYNTAX = catalog.refusals['url.invalid'];
+const INIT = HOST;
+const guard = protectedOrigins(protectedRules);
 
 const OWNED = [
   'seven.sliccy.ai',
@@ -385,17 +384,17 @@ async function six() {
 
 const transports = { seven, 'six-bridge': six };
 
-const COOKIE = /^slicc: refused: cookies? (is )?on seven's origin$/;
+const COOKIE = catalog.refusals['cookie.protectedWrite'];
 
 function verdict(reply) {
   if (reply.error === undefined) return null;
-  if (reply.error.startsWith(HOST) || COOKIE.test(reply.error)) return HOST;
+  if (reply.error.startsWith(HOST) || reply.error === COOKIE) return HOST;
   return reply.error;
 }
 
 function runsInit(source, host) {
   const origin = `https://${host}`;
-  const location = { protocol: 'https:', hostname: host };
+  const location = { href: origin, protocol: 'https:', hostname: host };
   const context = { location, self: { origin, location }, document: { domain: host }, URL, Error };
   context.window = context;
   let error = null;
@@ -591,7 +590,7 @@ test('seven only: Fetch.enable refuses a pattern beyond the analysis budget as u
 
 test('the own matchers stop protecting seven and www when zones are ignored, so the zone rows above catch a consumer that drops them', () => {
   const blind = { ...protectedRules, zones: [] };
-  const blindGuard = strictGuard(protectedOrigins(blind), blind);
+  const blindGuard = protectedOrigins(blind);
   assert.equal(runsInit(initScriptPrefix(blind), 'www.sliccy.ai'), null);
   assert.equal(patternProtected(blindGuard, blind, { urlPattern: '*.sliccy.ai/*' }), false);
   assert.equal(runsInit(initScriptPrefix(protectedRules), 'www.sliccy.ai'), INIT);

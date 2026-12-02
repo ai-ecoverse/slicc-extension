@@ -1,12 +1,7 @@
 import { debuggerRescue } from './debugger-rescue.js';
+import { frameProtected, guard } from './guard.js';
 import { protectedRules } from './protected-rules.js';
-import {
-  frameIn,
-  inheritedDocument,
-  missingInheritedOrigin,
-  objectContext,
-  PROFILED,
-} from './shield.js';
+import { frameIn, inheritedDocument, objectContext, PROFILED } from './shield.js';
 
 const retainedLimit = 64 * 1024 * 1024;
 
@@ -112,14 +107,10 @@ export class DebuggerGate {
   }
 
   frameBlocked(frame) {
-    const c = this.connection;
-    return Boolean(
-      c.protectedOrigin(frame.url) ||
-        c.protectedOrigin(frame.securityOrigin) ||
-        c.failedUrlProtected(frame.unreachableUrl) ||
-        (frame.errorOccurred && c.failedUrlProtected(frame.url)) ||
-        frame.url?.startsWith('chrome-extension:') ||
-        frame.securityOrigin?.startsWith('chrome-extension:')
+    if (!frame.errorOccurred) return frameProtected(frame);
+    return (
+      this.connection.failedUrlProtected(frame.url) ||
+      frameProtected({ ...frame, url: '', unreachableUrl: frame.unreachableUrl })
     );
   }
 
@@ -127,7 +118,7 @@ export class DebuggerGate {
     if (typeof frame.id !== 'string') return;
     tab.debuggerFrameBlocks ??= new Set();
     if (this.frameBlocked(frame)) tab.debuggerFrameBlocks.add(frame.id);
-    else if (!missingInheritedOrigin(frame)) tab.debuggerFrameBlocks.delete(frame.id);
+    else tab.debuggerFrameBlocks.delete(frame.id);
   }
 
   frameMarks(tab) {
@@ -146,7 +137,6 @@ export class DebuggerGate {
   }
 
   knownChildren(tab) {
-    const c = this.connection;
     return [...tab.debuggerChildren].every((id) => {
       const info = tab.debuggerChildInfo?.get(id);
       return Boolean(
@@ -155,10 +145,10 @@ export class DebuggerGate {
           info.target &&
           info.generation === tab.documents.frames.get(tab.mainFrameId)?.loaderId &&
           info.revision === tab.debuggerRevision &&
-          !c.targetTypeProtected(info.type) &&
           typeof info.url === 'string' &&
           (!inheritedDocument(info) || info.verified === true) &&
-          !c.protectedOrigin(info.url)
+          !guard.targetClass({ url: info.url, type: info.type, contextOrigin: info.contextOrigin })
+            .protected
       );
     });
   }
@@ -331,7 +321,7 @@ export class DebuggerGate {
     while (pending.length) {
       const node = pending.pop();
       const frame = node?.frame;
-      if (!frame || this.frameBlocked(frame) || missingInheritedOrigin(frame)) refused();
+      if (!frame || this.frameBlocked(frame)) refused();
       if (node.childFrames !== undefined && !Array.isArray(node.childFrames)) refused();
       pending.push(...(node.childFrames ?? []));
     }

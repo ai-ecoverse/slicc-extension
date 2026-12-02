@@ -136,7 +136,6 @@ async function fixture(transport) {
       () => {},
       failedDocuments,
       readTab,
-      undefined,
       async () => frames()
     );
     await shield.install();

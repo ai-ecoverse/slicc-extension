@@ -135,7 +135,6 @@ async function fixture(transport, { tabUrl, treeUrl, histUrl, tab }) {
       () => {},
       new Bounded(200),
       readTab,
-      async () => ({ id: 2, url: ordinary, status: 'complete' }),
       async () => [{ frameId: 0, url: tabUrl, errorOccurred: false }]
     );
     try {

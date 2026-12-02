@@ -342,7 +342,6 @@ for (const [method, params] of legacy) {
       () => {},
       undefined,
       async () => tab,
-      async () => tab,
       frames
     );
     const forwarded = [];

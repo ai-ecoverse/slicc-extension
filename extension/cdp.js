@@ -10,9 +10,8 @@ if (typeof URL.canParse !== 'function') {
 }
 
 import { DebuggerGate, debuggerDomain, FrameWitnessMoved } from './debugger.js';
-import { protectedOrigins } from './protected.mjs';
+import { frameProtected, guard, nativeRootProtected } from './guard.js';
 import { protectedRules } from './protected-rules.js';
-import { seven } from './seven.js';
 import {
   ABOUT_OTHER,
   ABOUT_STUCK,
@@ -36,7 +35,6 @@ import {
   EXTENSION_FRAME,
   errorPageRead,
   errorUrlProtected,
-  extensionOrigin,
   foreignFrame,
   frameIn,
   frameSets,
@@ -73,7 +71,6 @@ import {
   sealedNodes,
   sealedRead,
   streamRead,
-  strictGuard,
   stripProtectedCookies,
   treeNamesProtected,
   UNANSWERED,
@@ -92,7 +89,6 @@ import {
 } from './shield.js';
 import { Wake } from './wake.js';
 
-const guard = strictGuard(protectedOrigins(protectedRules), protectedRules);
 const prefix = initScriptPrefix(protectedRules);
 const ERROR_PAGE = 'chrome-error://chromewebdata/';
 
@@ -113,9 +109,8 @@ const SETTLES = new Set([
 ]);
 const HELD_DOCUMENT_CAP = 32;
 const HELD_DOCUMENT_MS = 10000;
-const REROUTE =
-  'slicc: refused: the rewritten request answered with a protected url, so the guard failed it';
-const BODY_READ = 'slicc: refused: this paused response body was already read the other way';
+const REROUTE = guard.refusal('request.redirect');
+const BODY_READ = guard.refusal('request.bodyMode');
 const ERROR_PAGE_READS = new Set([
   'Page.captureSnapshot',
   'Page.getResourceContent',
@@ -209,14 +204,12 @@ function redactedUrl(url) {
   }
 }
 
-function blocked(url, opener, previous = false) {
-  return guard.target({ url: textOf(url), opener, previous });
+function blocked(url, type) {
+  return guard.targetClass({ url: textOf(url), type }).protected;
 }
 
 function uiType(type) {
-  return (
-    typeof type === 'string' && guard.target({ url: 'about:blank', opener: 'unprotected', type })
-  );
+  return typeof type === 'string' && blocked('', type);
 }
 
 async function readTab(api, tabId) {
@@ -270,74 +263,22 @@ function openerIdOf(tab) {
   return typeof tab?.openerTabId === 'number' ? tab.openerTabId : undefined;
 }
 
-async function classifyOpener(api, openerId) {
-  let opener;
-  try {
-    opener = await api.tabs.get(openerId);
-  } catch {
-    return 'unknown';
-  }
-  const url = textOf(opener?.url);
-  const pending = textOf(opener?.pendingUrl);
-  if (blocked(url, 'unprotected')) return 'protected';
-  if (pending && pending !== url && blocked(pending, 'unprotected', guard.url(url))) {
-    return 'protected';
-  }
-  if (blocked(url, 'unknown')) return 'unknown';
-  if (pending && pending !== url && blocked(pending, 'unknown', guard.url(url))) return 'unknown';
-  return 'unprotected';
-}
-
-async function openerOf(api, tab) {
-  const ids = new Set();
-  if (typeof tab?.openerTabId === 'number') ids.add(tab.openerTabId);
-  const source = sources.get(tab?.id);
-  if (typeof source === 'number') ids.add(source);
-  let worst = 'unprotected';
-  for (const id of ids) {
-    const found = await classifyOpener(api, id);
-    if (found === 'protected') return found;
-    if (found === 'unknown') worst = found;
-  }
-  return worst;
-}
-
-async function demandTab(api, tab) {
-  const opener = await openerOf(api, tab);
+function demandTab(tab) {
   const url = textOf(tab?.url);
-  const pending = textOf(tab?.pendingUrl);
-  if (blocked(url, opener)) refusal();
-  if (pending && pending !== url && blocked(pending, opener, guard.url(url))) refusal();
-  return { opener, url };
-}
-
-async function tabBlocked(api, tab) {
-  try {
-    await demandTab(api, tab);
-    return false;
-  } catch {
-    return true;
-  }
-}
-
-const _sixHosts = ['www.sliccy.ai'];
-const _exL = seven.excludedLabels;
-const _exP = seven.excludedLabelPrefixes;
-const _host = new RegExp(seven.originHostPattern);
-
-function allowedHost(hostname) {
-  const label = _host.exec(hostname)?.[1];
-  if (!label) return false;
-  if (_sixHosts.includes(hostname)) return true;
-  if (_exL.includes(label) || _exP.some((p) => label.startsWith(p))) return false;
-  return true;
+  if (blocked(url) || blocked(tab?.pendingUrl)) refusal();
+  return { url };
 }
 
 export function trusted(sender, extensionId) {
   if (!sender || sender.id !== extensionId || !URL.canParse(sender.url)) return false;
-  const { protocol, hostname } = new URL(sender.url);
-  if (protocol !== 'https:' || !allowedHost(hostname)) return false;
-  return sender.origin === `https://${hostname}`;
+  const { protocol, hostname, origin } = new URL(sender.url);
+  if (protocol !== 'https:' || sender.origin !== origin || origin !== `https://${hostname}`)
+    return false;
+  try {
+    return guard.urlClass(sender.url).role === 'seven';
+  } catch {
+    return false;
+  }
 }
 
 export function internal(sender, extensionId) {
@@ -693,10 +634,8 @@ class Connection {
   placementProtection(tab, frames, localTree, childTrees, refuse) {
     const protectedIds = new Set(
       frames
-        .filter(
-          (frame) =>
-            this.protectedOrigin(frame.url) ||
-            (erroredFrame(frame) && this.failedUrlProtected(frame.url))
+        .filter((frame) =>
+          erroredFrame(frame) ? this.failedUrlProtected(frame.url) : frameProtected(frame)
         )
         .map((frame) => frame.frameId)
     );
@@ -851,7 +790,7 @@ class Connection {
     )
       return info;
     try {
-      if (blocked(textOf(tab.url), await openerOf(this.api, tab))) return info;
+      if (blocked(tab.url)) return info;
       const frame = await this.frameOf(tab.id);
       if (!frame?.loaderId || frame.url !== tab.url || this.protectedOrigin(frame.securityOrigin))
         return info;
@@ -878,7 +817,7 @@ class Connection {
     const url = textOf(tab.url);
     const pending = textOf(tab.pendingUrl);
     const shown = urlProtected(guard, url) ? redactedUrl(url) : url;
-    const unknown = inheritedDocument({ url }) && blocked(url, 'unknown');
+    const unknown = inheritedDocument({ url });
     const hidden = unknown || shown !== url || urlProtected(guard, pending);
     const reported = shown || (urlProtected(guard, pending) ? redactedUrl(pending) : pending);
     const out = {
@@ -991,7 +930,7 @@ class Connection {
     unparseableDestination(url);
     if (relative(url)) throw new Error(RELATIVE);
     if (wrapsAbout(url, protectedRules.innerSchemes)) throw new Error(ABOUT_WRAPPED);
-    if (guard.target({ url })) refusal();
+    if (blocked(url)) refusal();
     if (params.newWindow === true) {
       const created = await this.api.windows.create({
         url: url || 'about:blank',
@@ -1023,7 +962,7 @@ class Connection {
 
   async guarded(params) {
     const tabId = tabFrom(readTargetId(params));
-    await demandTab(this.api, await this.confirmed(tabId));
+    await demandTab(await this.confirmed(tabId));
     return tabId;
   }
 
@@ -1046,30 +985,15 @@ class Connection {
     return { success: true };
   }
 
-  async errorRootAllowed(tabId, frame) {
-    const url = textOf(frame?.url);
-    if (!url.startsWith('chrome-error:')) return true;
-    const raw = await readTab(this.api, tabId).catch(() => undefined);
-    if (
-      raw &&
-      frame.unreachableUrl &&
-      unfragmented(frame.unreachableUrl) === unfragmented(textOf(raw.url)) &&
-      (await this.confirmedError(tabId, raw))
-    )
-      return true;
-    if (errorUrlProtected(guard, frame.unreachableUrl)) return false;
+  async rootProtected(tabId, frame) {
+    if (frameProtected(frame)) return true;
+    if (frame.url !== ERROR_PAGE) return false;
     const entries = await bounded(
       Promise.resolve(this.api.webNavigation?.getAllFrames?.({ tabId })),
       2000,
       'error root'
     );
-    return !entries?.some(
-      (row) =>
-        row?.frameId === 0 &&
-        (!row.documentLifecycle || row.documentLifecycle === 'active') &&
-        row.errorOccurred &&
-        errorUrlProtected(guard, row.url)
-    );
+    return nativeRootProtected(entries);
   }
 
   async abortAttach(tabId) {
@@ -1086,25 +1010,18 @@ class Connection {
     if (!main || typeof main.id !== 'string' || main.id === '') return undefined;
     const url = textOf(main.url);
     const unsettled =
-      typeof main.loaderId !== 'string' ||
-      main.loaderId === '' ||
-      url === '' ||
-      url.startsWith('about:');
+      typeof main.loaderId !== 'string' || main.loaderId === '' || guard.inheriting(url);
     if (unsettled) {
-      if (await this.inheritedProtected(tabId, main)) return undefined;
+      if (await this.observedFrameProtected(tabId, main)) return undefined;
       tree = await frameTree(read);
       if (!tree) return undefined;
       main = tree?.frameTree?.frame;
       if (!main || typeof main.id !== 'string' || main.id === '') return undefined;
     }
     if (typeof main.loaderId !== 'string' || main.loaderId === '') return undefined;
-    if (
-      this.protectedOrigin(textOf(main.securityOrigin)) ||
-      (this.frameProtected(tab, main.id) && !tab.residual.has(main.id))
-    )
-      return undefined;
-    if (!(await this.errorRootAllowed(tabId, main))) return undefined;
-    if (await this.inheritedProtected(tabId, main)) return undefined;
+    if (this.frameProtected(tab, main.id) && !tab.residual.has(main.id)) return undefined;
+    if (await this.rootProtected(tabId, main)) return undefined;
+    if (await this.observedFrameProtected(tabId, main)) return undefined;
     if (!tab.mainFrameId) tab.mainFrameId = main.id;
     tab.attachRoot = {
       frameId: main.id,
@@ -1135,7 +1052,7 @@ class Connection {
     if (textOf(main.url).startsWith('chrome-error:')) {
       if (textOf(main.unreachableUrl) !== expected.unreachableUrl) return false;
     }
-    if (!(await this.errorRootAllowed(tabId, main))) return false;
+    if (await this.rootProtected(tabId, main)) return false;
     return true;
   }
 
@@ -1160,7 +1077,7 @@ class Connection {
       if (revision !== tab.originRevision) return false;
       if (id && parentId) tab.frameParents.set(id, parentId);
       if (id && tab.frames.get(id) !== true) {
-        const protectedDoc = await this.inheritedProtected(tabId, frame).catch((error) => {
+        const protectedDoc = await this.observedFrameProtected(tabId, frame).catch((error) => {
           if (revision !== tab.originRevision) return true;
           throw error;
         });
@@ -1212,7 +1129,7 @@ class Connection {
     const current = await this.frameOf(tabId, frame.id);
     if (!frame.loaderId || current?.loaderId !== frame.loaderId || tab?.originRevision !== revision)
       throw new Error(UNSETTLED);
-    if (urlProtected(guard, current.url) || errorUrlProtected(guard, current.unreachableUrl)) {
+    if (frameProtected(current)) {
       tab.frames.set(frame.id, true);
       tab.residual.delete(frame.id);
       refusal();
@@ -1221,7 +1138,7 @@ class Connection {
       ? current.securityOrigin
       : origin || textOf(current.securityOrigin) || textOf(frame.securityOrigin);
     if (tab.residual.get(frame.id) === frame.loaderId && result) {
-      tab.frames.set(frame.id, this.protectedOrigin(result));
+      tab.frames.set(frame.id, frameProtected(current, result));
       tab.residual.delete(frame.id);
     }
     return result;
@@ -1241,18 +1158,13 @@ class Connection {
         check();
         if (missingInheritedOrigin(frame) && !this.frameProtected(tab, frame.id)) {
           tab.residual.set(frame.id, frame.loaderId);
-          tab.frames.set(frame.id, true);
+          tab.frames.set(frame.id, frameProtected(frame));
         } else if (
           frame.securityOrigin &&
           tab.residual.has(frame.id) &&
           tab.residual.get(frame.id) === frame.loaderId
         ) {
-          tab.frames.set(
-            frame.id,
-            this.protectedOrigin(frame.securityOrigin) ||
-              urlProtected(guard, frame.url) ||
-              errorUrlProtected(guard, frame.unreachableUrl)
-          );
+          tab.frames.set(frame.id, frameProtected(frame));
           tab.residual.delete(frame.id);
         }
       }
@@ -1260,18 +1172,11 @@ class Connection {
     check();
   }
 
-  async inheritedProtected(tabId, frame) {
-    const reported = textOf(frame.securityOrigin);
-    if (
-      this.protectedOrigin(reported) ||
-      urlProtected(guard, textOf(frame.url)) ||
-      (frame.parentId && errorUrlProtected(guard, frame.unreachableUrl))
-    )
-      return true;
+  async observedFrameProtected(tabId, frame) {
+    if (frameProtected(frame)) return true;
     if (!needsOrigin(frame)) return false;
-    const origin = await this.frameOrigin(tabId, frame);
-    frame.securityOrigin = origin;
-    return !origin || this.protectedOrigin(origin);
+    frame.securityOrigin = await this.frameOrigin(tabId, frame);
+    return frameProtected(frame);
   }
 
   async openBlank(tabId, params, about) {
@@ -1296,8 +1201,7 @@ class Connection {
       await new Promise((resolve) => setTimeout(resolve, 50));
       const now = await this.frameOf(tabId, before.id);
       if (!now || now.loaderId === before.loaderId) continue;
-      if (this.protectedOrigin(textOf(now.securityOrigin))) refusal();
-      if (await this.inheritedProtected(tabId, now)) refusal();
+      if (await this.observedFrameProtected(tabId, now)) refusal();
       return { frameId: before.id, loaderId: now.loaderId, isDownload: false };
     }
     throw new Error(ABOUT_STUCK);
@@ -1307,7 +1211,7 @@ class Connection {
     if (params.flatten !== true) throw new Error('only flatten: true is supported');
     const targetId = readTargetId(params);
     const tabId = tabFrom(targetId);
-    const seen = await demandTab(this.api, await this.confirmed(tabId));
+    const seen = await demandTab(await this.confirmed(tabId));
     let tab = this.tabState(tabId);
     let created = false;
     if (!tab) {
@@ -1416,7 +1320,7 @@ class Connection {
     const viewed = this.view(current);
     let seen;
     try {
-      seen = await demandTab(this.api, viewed);
+      seen = await demandTab(viewed);
     } catch (error) {
       if (created) await this.abortAttach(tabId);
       throw error;
@@ -1641,11 +1545,7 @@ class Connection {
   }
 
   frameHidden(tab, frame) {
-    const origin = frame.securityOrigin;
-    if (this.frameProtected(tab, frame.id) || missingInheritedOrigin(frame)) return true;
-    if (extensionOrigin(frame.url) || extensionOrigin(origin)) return true;
-    if (this.protectedOrigin(origin)) return true;
-    return urlProtected(guard, frame.url) || errorUrlProtected(guard, frame.unreachableUrl);
+    return this.frameProtected(tab, frame.id) || frameProtected(frame);
   }
 
   async seal(tabId, tab, method, params) {
@@ -1832,7 +1732,7 @@ class Connection {
       if (tab?.residual.has(frameId)) await this.resolveTree(tabId, tree.frameTree);
       if (
         !frame ||
-        (await this.inheritedProtected(tabId, frame)) ||
+        (await this.observedFrameProtected(tabId, frame)) ||
         this.frameProtected(tab, frameId)
       )
         refusal();
@@ -1869,12 +1769,13 @@ class Connection {
       'content frames'
     ).catch(() => unsettled());
     if (!Array.isArray(frames) || (!empty && frames.length === 0)) unsettled();
-    if (frames.some((frame) => frame?.errorOccurred === true && anyProtected(frame.url))) refusal();
+    if (frames.some((frame) => frame?.errorOccurred === true && this.failedUrlProtected(frame.url)))
+      refusal();
     return frames;
   }
 
   blobFrameProtected(tree) {
-    return blobTreeProtected(tree, anyProtected);
+    return blobTreeProtected(tree);
   }
 
   async blobTree(tabId) {
@@ -1908,10 +1809,7 @@ class Connection {
       unsettled();
     return {
       frameTree: tree.frameTree,
-      sealed:
-        anyProtected(root.url) ||
-        anyProtected(root.securityOrigin) ||
-        treeNamesProtected(tree.frameTree, anyProtected, true),
+      sealed: frameProtected(root) || treeNamesProtected(tree.frameTree, anyProtected, true),
     };
   }
 
@@ -1956,7 +1854,7 @@ class Connection {
         check();
         let historyUrl;
         try {
-          const seen = await demandTab(this.api, raw);
+          const seen = await demandTab(raw);
           await this.protectedHistory(tabId, (url) => {
             historyUrl = url;
           });
@@ -1986,7 +1884,7 @@ class Connection {
   }
 
   commitMismatch(tab, raw, historyUrl) {
-    if (tab?.pageUrl === raw.url && blocked(raw.url, 'unprotected')) return false;
+    if (tab?.pageUrl === raw.url && blocked(raw.url)) return false;
     const pending = historyUrl || raw.pendingUrl;
     return Boolean(
       tab?.pageUrl && (tab.pageUrl !== raw.url || (pending && tab.pageUrl !== pending))
@@ -2010,15 +1908,16 @@ class Connection {
         : raw;
     if (this.held(tab, method, params, sessionId)) {
       try {
-        return await demandTab(this.api, view);
-      } catch {
-        return demandTab(this.api, { ...view, pendingUrl: '' });
+        return await demandTab(view);
+      } catch (error) {
+        if (error.message !== protectedRules.refusal) throw error;
+        return demandTab({ ...view, pendingUrl: '' });
       }
     }
     let seen;
     let historyUrl;
     try {
-      seen = await demandTab(this.api, view);
+      seen = await demandTab(view);
       if (raw.status === 'loading' && view === raw) {
         await this.protectedHistory(tabId, (url) => {
           historyUrl = url;
@@ -2036,10 +1935,10 @@ class Connection {
   async committed(tabId) {
     const raw = await readTab(this.api, tabId);
     if (await this.confirmedError(tabId, raw)) {
-      await demandTab(this.api, this.view(raw));
+      await demandTab(this.view(raw));
       return;
     }
-    await demandTab(this.api, raw);
+    await demandTab(raw);
     const url = textOf(raw.url);
     const wrapped = protectedRules.innerSchemes.some((scheme) => url.startsWith(`${scheme}:`));
     if (!wrapped && raw.pendingUrl && raw.pendingUrl !== url) return;
@@ -2316,27 +2215,19 @@ class Connection {
 
   leaves(tab, next) {
     if (!next) return false;
-    return blocked(next, 'unprotected', guard.url(tab.pageUrl ?? ''));
+    return blocked(next);
   }
 
   failedUrlProtected(url) {
     return errorUrlProtected(guard, url);
   }
 
-  targetTypeProtected(type) {
-    return uiType(type);
-  }
-
   protectedOrigin(origin) {
-    if (!origin || origin === 'null' || origin === '://') return false;
-    return guard.url(origin);
+    return frameProtected({}, origin);
   }
 
-  contextProtected(ctx, origin) {
-    if (ctx?.auxData?.isDefault !== true || !/^about:/i.test(origin)) {
-      return this.protectedOrigin(origin);
-    }
-    return guard.target({ url: 'about:blank', contextOrigin: origin });
+  contextProtected(_ctx, origin) {
+    return this.protectedOrigin(origin);
   }
 
   isMain(tab, frameId) {
@@ -2622,6 +2513,7 @@ class Connection {
         target: info.targetId,
         type: info.type,
         url: info.url,
+        contextOrigin: info.contextOrigin,
         generation: tab.documents.frames.get(tab.mainFrameId)?.loaderId,
         revision: inheritedDocument(info) || erroredFrame(info) ? -1 : tab.debuggerRevision,
       });
@@ -2629,7 +2521,11 @@ class Connection {
       this.debuggerGate.revoke(tabId);
     }
     const url = textOf(p.targetInfo?.url);
-    const hidden = urlProtected(guard, url) || uiType(p.targetInfo?.type);
+    const hidden = guard.targetClass({
+      url,
+      type: p.targetInfo?.type,
+      contextOrigin: p.targetInfo?.contextOrigin,
+    }).protected;
     if (method === 'Target.attachedToTarget') {
       if (hidden) {
         void this.api.debugger
@@ -2687,11 +2583,7 @@ class Connection {
       else tab.frameParents.delete(frameId);
     }
     const url = textOf(frame.url);
-    const isProtected =
-      this.protectedOrigin(textOf(frame.securityOrigin)) ||
-      urlProtected(guard, url) ||
-      errorUrlProtected(guard, frame.unreachableUrl) ||
-      missingInheritedOrigin(frame);
+    const isProtected = frameProtected(frame);
     if (!frame.parentId && url.startsWith('chrome-error:')) {
       tab.mainFrameId = textOf(frame.id);
       tab.attachRoot = {
@@ -2955,7 +2847,8 @@ class Connection {
 
   async announce(tab, created) {
     if (!this.state.discover || typeof tab?.id !== 'number') return;
-    if (await tabBlocked(this.api, this.view(tab))) this.release(tab.id);
+    const view = this.view(tab);
+    if (blocked(view?.url) || blocked(view?.pendingUrl)) this.release(tab.id);
     const known = this.state.seen.has(tab.id);
     this.state.seen.add(tab.id);
     this.post({
@@ -3043,7 +2936,7 @@ class Connection {
     const root = tree?.frame;
     const liveUrl = textOf(targetInfo?.url);
     if (textOf(root?.url).startsWith('chrome-error:') || liveUrl.startsWith('chrome-error:'))
-      return textOf(root?.unreachableUrl) || liveUrl || textOf(root?.url);
+      return textOf(root?.url) || liveUrl;
     return liveUrl || textOf(root?.url);
   }
 
@@ -3054,19 +2947,23 @@ class Connection {
     if (targetInfo && textOf(targetInfo.targetId) !== target) return false;
     if (targetInfo?.type && targetInfo.type !== type) return false;
     const liveUrl = textOf(targetInfo?.url);
-    if (liveUrl && (urlProtected(guard, liveUrl) || this.protectedOrigin(liveUrl))) return false;
-    if (this.protectedOrigin(textOf(root.securityOrigin))) return false;
+    if (
+      guard.targetClass({
+        url: liveUrl,
+        type,
+        documentURL: root.url,
+        unreachableURL: root.unreachableUrl,
+        contextOrigin: targetInfo?.contextOrigin,
+      }).protected
+    )
+      return false;
     if (
       liveUrl &&
       (inheritedDocument({ url: liveUrl }) || liveUrl.startsWith('chrome-error:')) &&
       liveUrl !== root.url
     )
       return false;
-    return (
-      !missingInheritedOrigin(root) &&
-      !urlProtected(guard, textOf(root.url)) &&
-      !errorUrlProtected(guard, root.unreachableUrl)
-    );
+    return !frameProtected(root);
   }
 
   keepSwappedParent(tab, frameId, reason) {
@@ -3158,7 +3055,6 @@ class Connection {
     if (this.tabState(tabId) !== tab || tab.debuggerRevision !== startedRevision) return null;
     if (!ok) return false;
     const url = this.childReobserveUrl(targetInfo, tree);
-    if (this.protectedOrigin(url)) return false;
     if (tab.documents.frames.get(tab.mainFrameId)?.loaderId !== generation) return null;
     tab.debuggerChildInfo.set(sessionId, {
       target,
@@ -3166,6 +3062,7 @@ class Connection {
       url,
       generation,
       revision: startedRevision,
+      contextOrigin: targetInfo?.contextOrigin,
       verified: true,
     });
     return true;
@@ -3254,7 +3151,7 @@ class Connection {
     try {
       const current = await this.read(tabId);
       const url = textOf(current?.url);
-      if (blocked(url, await openerOf(this.api, current))) {
+      if (blocked(url)) {
         this.release(tabId);
         return;
       }

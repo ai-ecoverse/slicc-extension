@@ -4,7 +4,8 @@ import { UNANSWERED } from '../../extension/shield.js';
 import { launch } from './chrome.mjs';
 import { openExtensionPage } from './extension-page.mjs';
 
-const PROTECTED = "slicc: refused: target is on seven's origin";
+const PROTECTED =
+  'slicc: refused: this page or frame is protected and cannot be read or controlled.';
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function openTab(page, url) {

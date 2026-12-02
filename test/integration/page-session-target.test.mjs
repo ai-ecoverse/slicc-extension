@@ -8,7 +8,7 @@ const RELATED = 'slicc: refused: Target.autoAttachRelated is not supported: atta
 const FLATTEN = 'slicc: refused: only flatten: true is supported';
 const AUTO = 'slicc: refused: auto-attach is not supported by the extension bridge';
 const SESSIONLESS = 'No tab attached for sessionId: (none). Attach to a target first.';
-const PROTECTED = catalog.protectedOrigins.refusal;
+const PROTECTED = catalog.refusals['surface.protected'];
 
 const tabs = new Map([
   [1, { id: 1, url: 'https://ordinary.test/start', title: 'one', status: 'complete' }],

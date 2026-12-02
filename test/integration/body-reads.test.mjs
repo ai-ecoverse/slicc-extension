@@ -83,7 +83,8 @@ async function alive() {
   return typeof product === 'string';
 }
 
-const refusal = /^slicc: refused: this paused response body was already read the other way$/;
+const refusal =
+  /^slicc: refused: this paused body was already read in another mode\. Continue using the first mode\.$/;
 
 for (const transport of ['seven', 'six-bridge']) {
   test(`${transport} getResponseBody then takeResponseBodyAsStream on one held request is refused and Chrome survives`, async (t) => {

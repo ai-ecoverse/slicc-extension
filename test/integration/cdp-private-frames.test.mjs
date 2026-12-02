@@ -10,6 +10,7 @@ test('a private frame reply arriving after relay disconnect never reaches CDP li
   const sent = [];
   const page = vm.createContext({
     __sliccSeven: {
+      allowed: true,
       domain: 'sliccy.ai',
       originHostPattern: generated.originHostPattern,
       excludedLabels: [],

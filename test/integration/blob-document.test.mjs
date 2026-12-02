@@ -7,13 +7,12 @@ import { protectedRules } from '../../extension/protected-rules.js';
 import {
   blobChildUrlProtected,
   inheritsParentDocument,
-  strictGuard,
   urlProtected,
 } from '../../extension/shield.js';
 import { backend } from './fixtures/cdp-675-extension-backend.mjs';
 
 const event = () => ({ addListener() {}, removeListener() {} });
-const guard = strictGuard(protectedOrigins(protectedRules), protectedRules);
+const guard = protectedOrigins(protectedRules);
 const anyProtected = (text, options) => urlProtected(guard, text, options);
 const bundled = await build({
   entryPoints: ['six/extension/cdp-shield.ts'],
@@ -191,7 +190,6 @@ async function fixture(transport, url) {
     () => {},
     new Bounded(200),
     readTab,
-    undefined,
     async () => state.frames()
   );
   return {
@@ -630,7 +628,7 @@ const FRAMED_BLOB = {
   'a vault iframe the frame list omits': REFUSED,
   'a nested ordinary blob frame hosting a vault page': REFUSED,
   'a srcdoc child on the vault origin': REFUSED,
-  'an error iframe for a vault url': REFUSED,
+  'an error iframe for a vault url': 'answered',
   'an ordinary https iframe': 'answered',
   'an about:blank child that inherits the document origin': 'answered',
   'an about:srcdoc child that inherits the document origin': 'answered',
@@ -645,7 +643,7 @@ const FRAMED_PAGE = {
   'a vault iframe the frame list omits': 'answered',
   'a nested ordinary blob frame hosting a vault page': 'answered',
   'a srcdoc child on the vault origin': 'answered',
-  'an error iframe for a vault url': REFUSED,
+  'an error iframe for a vault url': 'answered',
   'an ordinary https iframe': 'answered',
   'an about:blank child that inherits the document origin': 'answered',
   'an about:srcdoc child that inherits the document origin': 'answered',

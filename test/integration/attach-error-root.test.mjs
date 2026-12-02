@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
-import { redactProtected, strictGuard, urlProtected } from '../../extension/shield.js';
+import { redactProtected, urlProtected } from '../../extension/shield.js';
 
 const ERROR_PAGE = 'chrome-error://chromewebdata/';
 const failed = 'https://vault.sliccy.ai/controller/FAKEATTACH?q=FAKEATTACH';
@@ -29,7 +29,7 @@ globalThis.chrome = {
   runtime: { id: 'fx' },
 };
 
-const guard = strictGuard(protectedOrigins(protectedRules), protectedRules);
+const guard = protectedOrigins(protectedRules);
 const anyProtected = (text, options) => urlProtected(guard, text, options);
 
 const bundled = await build({
@@ -60,7 +60,7 @@ function errorTree(unreachable, opts = {}) {
     id: opts.frameId ?? 'ROOT',
     loaderId: opts.loaderId ?? 'L1',
     url: ERROR_PAGE,
-    securityOrigin: '://',
+    securityOrigin: opts.securityOrigin ?? '://',
     mimeType: 'text/html',
   };
   if (opts.name !== undefined) frame.name = opts.name;
@@ -357,24 +357,19 @@ function assertAttached(out, title) {
 for (const transport of ['seven', 'six-bridge']) {
   const run = transport === 'seven' ? sevenAttach : sixAttach;
 
-  test(`${transport}: lagging ordinary url with protected error root is refused`, async () => {
+  test(`${transport}: a confirmed error document is not the protected destination that failed`, async () => {
     const out = await run(() => ({ url: ordinary, title: 'start', status: 'loading' }));
-    assertRefused(out);
-    if (transport === 'seven') {
-      assert.deepEqual(out.sessions, []);
-      assert.deepEqual(out.tabs, []);
-      assert.deepEqual(out.owned, []);
-    }
+    assertAttached(out);
   });
 
-  test(`${transport}: lagging empty url with protected error root is refused`, async () => {
+  test(`${transport}: blank tab evidence and a failed protected destination confer no origin`, async () => {
     const out = await run(() => ({
       url: '',
       title: '',
       status: 'loading',
       openerTabId: 2,
     }));
-    assertRefused(out);
+    assertAttached(out);
   });
 
   test(`${transport}: lagging first read only still refuses when tree is protected error`, async () => {
@@ -421,7 +416,8 @@ for (const transport of ['seven', 'six-bridge']) {
   for (const [evidence, opts, hidden] of [
     ['ordinary', { navUrl: ordinaryFailed }, false],
     ['absent', { noNative: true }, false],
-    ['protected', { navUrl: failed }, true],
+    ['protected destination', { navUrl: failed }, false],
+    ['held', { navUrl: ordinaryFailed + '?client_id=test' }, true],
   ]) {
     test(
       transport + ': missing unreachableUrl preserves ' + evidence + ' native evidence',
@@ -477,6 +473,7 @@ for (const transport of ['seven', 'six-bridge']) {
 
   test(`${transport}: refused attach leaves Fetch disabled and the tab usable`, async () => {
     const out = await run(() => ({ url: ordinary, title: 'start', status: 'loading' }), {
+      tree: errorTree('not a url'),
       followRaw: true,
     });
     assertRefused(out);
@@ -518,7 +515,10 @@ for (const transport of ['seven', 'six-bridge']) {
       {
         tree: (forwarded) =>
           forwarded.includes('Runtime.enable')
-            ? errorTree(failed, { loaderId: 'L-protected' })
+            ? errorTree(failed, {
+                loaderId: 'L-protected',
+                securityOrigin: 'https://vault.sliccy.ai',
+              })
             : errorTree(ordinaryFailed, { loaderId: 'L-ordinary' }),
         navUrl: ordinaryFailed,
         failedRecord: true,
@@ -546,7 +546,10 @@ for (const transport of ['seven', 'six-bridge']) {
       {
         tree: (forwarded) =>
           forwarded.includes('Runtime.enable')
-            ? errorTree(failed, { loaderId: 'L-protected' })
+            ? errorTree(failed, {
+                loaderId: 'L-protected',
+                securityOrigin: 'https://vault.sliccy.ai',
+              })
             : errorTree(ordinaryFailed, { loaderId: 'L-ordinary' }),
         navUrl: ordinaryFailed,
       }
@@ -557,7 +560,7 @@ for (const transport of ['seven', 'six-bridge']) {
 
   test(`${transport}: frameNavigated after inventory cannot widen a frozen attach root`, async () => {
     const d1 = errorTree(ordinaryFailed, { loaderId: 'L1' });
-    const d2 = errorTree(failed, { loaderId: 'L-race' });
+    const d2 = errorTree(failed, { loaderId: 'L-race', securityOrigin: 'https://vault.sliccy.ai' });
     const out = await run(
       () => ({ url: ordinaryFailed, title: 'Missing page', status: 'complete' }),
       {
@@ -591,7 +594,7 @@ for (const transport of ['seven', 'six-bridge']) {
           ).length;
           return trees <= 1
             ? errorTree(ordinaryFailed, { loaderId: 'L1' })
-            : errorTree(failed, { loaderId: 'L2' });
+            : errorTree(failed, { loaderId: 'L2', securityOrigin: 'https://vault.sliccy.ai' });
         },
         navUrl: ordinaryFailed,
       }
@@ -643,7 +646,10 @@ for (const transport of ['seven', 'six-bridge']) {
             },
           };
         }
-        return errorTree(failed, { loaderId: 'L-protected' });
+        return errorTree(failed, {
+          loaderId: 'L-protected',
+          securityOrigin: 'https://vault.sliccy.ai',
+        });
       },
       navUrl: ordinary,
     });
@@ -683,7 +689,10 @@ for (const transport of ['seven', 'six-bridge']) {
     const out = await run(
       () => ({ url: ordinaryFailed, title: 'Missing page', status: 'complete' }),
       {
-        tree: errorTree(failed, { loaderId: 'L-protected' }),
+        tree: errorTree(failed, {
+          loaderId: 'L-protected',
+          securityOrigin: 'https://vault.sliccy.ai',
+        }),
         navUrl: ordinaryFailed,
         failedRecord: true,
         failedRecordUrl: ordinaryFailed,
@@ -1824,7 +1833,11 @@ for (const transport of ['seven', 'six-bridge']) {
   test(`${transport}: sealed protected error session stays attached without host`, async () => {
     const session = await open();
     const before = session.published.length;
-    session.navigate(errorTree(failed, { loaderId: 'L-seal', name: host }), failed, host);
+    session.navigate(
+      errorTree(failed, { loaderId: 'L-seal', name: host, securityOrigin: origin }),
+      failed,
+      host
+    );
     session.fire('Target.targetInfoChanged', {
       targetInfo: {
         targetId: '1',

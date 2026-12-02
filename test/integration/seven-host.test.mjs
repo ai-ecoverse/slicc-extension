@@ -6,7 +6,6 @@ import { build } from 'esbuild';
 import { listen, trusted } from '../../extension/cdp.js';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
-import { strictGuard } from '../../extension/shield.js';
 import {
   excludesOf,
   initiatorExcludesOf,
@@ -45,7 +44,7 @@ class Channel extends MessageChannel {
 function run(world, { url, location, window }) {
   const listened = [];
   const sandbox = {
-    location: { hostname: new URL(url).hostname, origin: location },
+    location: { href: url, hostname: new URL(url).hostname, origin: location },
     origin: window,
     MessageChannel: Channel,
     postMessage() {},
@@ -315,7 +314,7 @@ async function sevenAttach(url) {
 }
 
 test('the lease-pilot origin is an ordinary guard origin on both transports, beside a protected seven preview', async () => {
-  const guard = strictGuard(protectedOrigins(protectedRules), protectedRules);
+  const guard = protectedOrigins(protectedRules);
   assert.deepEqual(await sevenAttach('https://ordinary.test/'), { refused: null, attached: 1 });
   for (const url of [`https://${pilot}/`, `https://${pilot}:443/play`]) {
     assert.equal(guard.url(url), false, `guard.url ${url}`);
@@ -327,7 +326,7 @@ test('the lease-pilot origin is an ordinary guard origin on both transports, bes
   const preview = 'https://main--seven.sliccy.ai/';
   assert.equal(guard.url(preview), true, 'preview: guard.url');
   assert.deepEqual(await sevenAttach(preview), {
-    refused: "slicc: refused: target is on seven's origin",
+    refused: 'slicc: refused: this page or frame is protected and cannot be read or controlled.',
     attached: 0,
   });
   const tab = { id: 1, url: preview, status: 'complete', windowId: 1 };

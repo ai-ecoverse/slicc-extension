@@ -7,7 +7,7 @@ import { excludesOf, sevenOf, sixHostsOf } from '../../scripts/build-seven.mjs';
 import { launch } from './chrome.mjs';
 
 const extId = 'akjjllgokmbgpbdbmafpiefnhidlmbgf';
-const refused = "slicc: refused: target is on seven's origin";
+const refused = 'slicc: refused: this page or frame is protected and cannot be read or controlled.';
 const root = new URL('../../node_modules/@ai-ecoverse/slicc-browsers/', import.meta.url);
 const catalog = JSON.parse(await readFile(new URL('catalog.json', root)));
 const manifest = JSON.parse(

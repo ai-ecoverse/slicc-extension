@@ -472,7 +472,7 @@ async function flaky(page, worker, client) {
 
 async function row(chrome, page, worker, transport, variant) {
   const id = `FAKE${transport.replace('-', '')}${variant}`;
-  const failedUrl = `${origin}/controller/${id}`;
+  const failedUrl = `${origin}/controller/${id}?client_id=fixture`;
   const startUrl = `${ordinary}?n=${transport}-${variant}`;
   const hopUrl = `https://ordinary.test/refused-hop?n=${transport}-${variant}`;
   chrome.site.refusedLoads.set(`${transport}-${variant}`, failedUrl);

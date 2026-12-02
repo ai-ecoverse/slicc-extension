@@ -403,7 +403,7 @@ test('main confirmed error plus protected sign-in child stays locked', async (t)
   });
   assert.equal(await fixture.connection.confirmedError(11, { url: MAIN_FAILED }), true);
   assert.equal(
-    await fixture.connection.errorRootAllowed(11, {
+    await fixture.connection.rootProtected(11, {
       url: ERROR,
       unreachableUrl: SIGN_IN,
     }),

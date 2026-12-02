@@ -15,7 +15,7 @@ after(() => chrome?.close());
 
 const slicc = 'https://seven.sliccy.ai/';
 const extId = 'akjjllgokmbgpbdbmafpiefnhidlmbgf';
-const refused = "slicc: refused: target is on seven's origin";
+const refused = 'slicc: refused: this page or frame is protected and cannot be read or controlled.';
 const unsettled = 'slicc: refused: navigation not settled, retry';
 
 function extTab(page, url) {
