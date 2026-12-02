@@ -51,6 +51,33 @@ test('the document gates and init prefix give identical decisions with Wasm or C
   }
 });
 
+test('an inheriting document checks its effective domain against the inherited origin before client code', () => {
+  const source = initScriptPrefix(protectedRules) + 'globalThis.ran = true';
+  for (const wasm of [true, false]) {
+    for (const [origin, domain, allowed] of [
+      ['https://ordinary.test', 'ordinary.test', true],
+      ['https://child.ordinary.test', 'ordinary.test', true],
+      ['https://child.seven.sliccy.ai', 'seven.sliccy.ai', false],
+      ['chrome-extension://fixture', 'fixture', false],
+    ]) {
+      const realm = vm.createContext(
+        {
+          location: new URL('about:blank'),
+          self: { origin },
+          document: { domain },
+          URL,
+          TextEncoder,
+          TextDecoder,
+        },
+        { codeGeneration: { strings: false, wasm } }
+      );
+      if (allowed) vm.runInContext(source, realm);
+      else assert.throws(() => vm.runInContext(source, realm), /slicc: refused:/);
+      assert.equal(realm.ran, allowed || undefined);
+    }
+  }
+});
+
 test('a Wasm runtime failure does not silently switch engines; a failed fallback also refuses', async () => {
   const location = new URL('https://ordinary.test/');
   for (const wasm of [true, false]) {

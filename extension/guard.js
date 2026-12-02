@@ -20,8 +20,9 @@ export const guard = { ...decisions, storageKey: (key) => decisions.storageKey(k
 
 export function initScriptPrefix(rules) {
   return (
-    `if ((() => {try {const e = ${documentEngine}; const f = e.frameClass({url: location.href, securityOrigin: self.origin}); ` +
-    `return f.protected || f.sealed || (!!document.domain && document.domain !== location.hostname && e.url(location.protocol + '//' + document.domain)); ` +
+    `if ((() => {try {const e = ${documentEngine}; const url = location.href, securityOrigin = self.origin; const f = e.frameClass({url, securityOrigin}); ` +
+    `if (f.protected || f.sealed) return true; const domain = document.domain; if (!domain || domain === location.hostname) return false; ` +
+    `const protocol = e.inheriting(url) ? new URL(securityOrigin).protocol : location.protocol; return e.url(protocol + '//' + domain); ` +
     `} catch {throw ${JSON.stringify(failure)}}})()) throw ${JSON.stringify(rules.refusal)};\n`
   );
 }
