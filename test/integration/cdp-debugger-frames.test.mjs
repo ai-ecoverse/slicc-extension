@@ -30,7 +30,7 @@ test('675 extension buffers root scripts before refreshing an invalidated whole-
   });
   assert.ok(state.scripts.has('witness-gap-script'));
   assert.equal(gate.current(11, state), false, 'the stale witness cannot authorize commands');
-  assert.equal(state.suspension, null, 'a stale witness alone does not suspend the lease');
+  assert.equal(state.suspension ?? null, null, 'a stale witness alone does not suspend the lease');
   assert.equal(
     fixture.calls.slice(before).some(({ method }) => method === 'Page.getFrameTree'),
     false

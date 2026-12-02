@@ -21,19 +21,28 @@ for (const transport of ['seven', 'six-bridge']) {
       const out = {};
       const first = `https://ordinary.test/doc?n=${n}`;
       const second = `${first}-next`;
-      const { targetId } = await h.cdp.send('Target.createTarget', { url: first });
-      const { sessionId: s } = await h.cdp.send('Target.attachToTarget', {
+      const send = async (method, params, sessionId) => {
+        const { result, error } = await h.attempt(method, params, sessionId);
+        if (error !== undefined) throw new Error(`${method}: ${error}`);
+        return result;
+      };
+      const { targetId } = await send('Target.createTarget', { url: first });
+      const { sessionId: s } = await send('Target.attachToTarget', {
         targetId,
         flatten: true,
       });
-      await h.until(async () => (await h.evaluate(s, 'document.readyState')) === 'complete');
+      const landed = await h.until(
+        async () =>
+          (await h.evaluate(s, 'document.readyState === "complete" ? location.href : ""')) === first
+      );
+      if (!landed) throw new Error('initial test document did not commit');
       await h.evaluate(
         s,
         'document.body.insertAdjacentHTML("beforeend", "<button id=grokButton>control</button>")'
       );
-      await h.cdp.send('DOM.enable', {}, s);
-      const { root } = await h.cdp.send('DOM.getDocument', { depth: 0 }, s);
-      const frameTree = await h.cdp.send('Page.getFrameTree', {}, s);
+      await send('DOM.enable', {}, s);
+      const { root } = await send('DOM.getDocument', { depth: 0 }, s);
+      const frameTree = await send('Page.getFrameTree', {}, s);
       out.replacement = await h.attempt(
         'Page.setDocumentContent',
         {
@@ -42,7 +51,7 @@ for (const transport of ['seven', 'six-bridge']) {
         },
         s
       );
-      const compiled = await h.cdp.send(
+      const compiled = await send(
         'Runtime.compileScript',
         {
           expression: 'globalThis.__grokRunScript = true',
@@ -56,34 +65,30 @@ for (const transport of ['seven', 'six-bridge']) {
         s,
         '!document.getElementById("grokReplacement") && !globalThis.__grokRunScript'
       );
-      const one = await h.cdp.send(
+      const one = await send(
         'DOM.querySelector',
         { nodeId: root.nodeId, selector: '#grokButton' },
         s
       );
-      const all = await h.cdp.send(
+      const all = await send(
         'DOM.querySelectorAll',
         { nodeId: root.nodeId, selector: '#grokButton' },
         s
       );
-      const search = await h.cdp.send('DOM.performSearch', { query: '#grokButton' }, s);
-      const searched = await h.cdp.send(
+      const search = await send('DOM.performSearch', { query: '#grokButton' }, s);
+      const searched = await send(
         'DOM.getSearchResults',
         { searchId: search.searchId, fromIndex: 0, toIndex: search.resultCount },
         s
       );
-      const object = await h.cdp.send(
+      const object = await send(
         'Runtime.evaluate',
         { expression: 'document.getElementById("grokButton")' },
         s
       );
-      const requested = await h.cdp.send(
-        'DOM.requestNode',
-        { objectId: object.result.objectId },
-        s
-      );
-      const described = await h.cdp.send('DOM.describeNode', { nodeId: one.nodeId }, s);
-      const pushed = await h.cdp.send(
+      const requested = await send('DOM.requestNode', { objectId: object.result.objectId }, s);
+      const described = await send('DOM.describeNode', { nodeId: one.nodeId }, s);
+      const pushed = await send(
         'DOM.pushNodesByBackendIdsToFrontend',
         { backendNodeIds: [described.node.backendNodeId] },
         s
@@ -107,10 +112,10 @@ for (const transport of ['seven', 'six-bridge']) {
           out.nodes.push({ method, nodeId, answer: await h.attempt(method, { nodeId }, s) });
         }
       }
-      await h.cdp.send('Page.enable', {}, s);
-      await h.cdp.send('Page.disable', {}, s);
+      await send('Page.enable', {}, s);
+      await send('Page.disable', {}, s);
       const start = h.events.length;
-      await h.cdp.send(
+      await send(
         'Fetch.enable',
         { patterns: [{ urlPattern: second, resourceType: 'Document', requestStage: 'Request' }] },
         s
@@ -131,7 +136,7 @@ for (const transport of ['seven', 'six-bridge']) {
         { type: 'keyDown', key: 'x', text: 'x' },
         s
       );
-      await h.cdp.send('Fetch.continueRequest', { requestId: paused.params.requestId }, s);
+      await send('Fetch.continueRequest', { requestId: paused.params.requestId }, s);
       out.navigation = await navigating;
       await h.until(
         async () =>
@@ -146,9 +151,9 @@ for (const transport of ['seven', 'six-bridge']) {
       out.hiddenPageEvents = h.events
         .slice(start)
         .filter((e) => e.sessionId === s && e.method.startsWith('Page.')).length;
-      await h.cdp.send('Page.enable', {}, s);
+      await send('Page.enable', {}, s);
       const enabled = h.events.length;
-      await h.cdp.send('Page.navigate', { url: `${first}-enabled` }, s);
+      await send('Page.navigate', { url: `${first}-enabled` }, s);
       await h.until(() =>
         h.events.slice(enabled).some((e) => e.sessionId === s && e.method === 'Page.frameNavigated')
       );
@@ -205,7 +210,7 @@ for (const transport of ['seven', 'six-bridge']) {
         });
         out.cancellations.push({ kind, control, ended, recovered });
       }
-      await h.cdp.send('Target.closeTarget', { targetId });
+      await send('Target.closeTarget', { targetId });
       return out;
     }, n);
     console.log('document-command controls', JSON.stringify({ transport, ...out }));

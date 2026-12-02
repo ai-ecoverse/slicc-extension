@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { backend } from './fixtures/cdp-675-extension-backend.mjs';
+import { initialNavigation } from './fixtures/cdp-initial-navigation.mjs';
 
 const root = {
   id: 'root',
@@ -30,6 +31,25 @@ const unplaced = () => ({
       },
     ],
   },
+});
+
+test('seven re-inventories a root that commits during the initial attach origin probe', async (t) => {
+  const f = await initialNavigation(t);
+  const { sessionId } = await f.attach();
+  assert.deepEqual(f.reads.slice(0, 3), ['initial', 'committed', 'committed']);
+  await f.cdp.send('DOM.enable', {}, sessionId);
+  const { root } = await f.cdp.send('DOM.getDocument', { depth: 0 }, sessionId);
+  assert.equal(root.documentURL, f.url);
+  assert.equal(
+    (await f.cdp.send('Page.getFrameTree', {}, sessionId)).frameTree.frame.loaderId,
+    'committed'
+  );
+});
+
+test('a protected root replacement during attach publishes no session', async (t) => {
+  const f = await initialNavigation(t, 'https://vault.sliccy.ai/');
+  await assert.rejects(f.attach(), /refused|detached/i);
+  assert.ok(!f.replies.some(({ method }) => method === 'Target.attachedToTarget'));
 });
 
 test('popup titles are sampled from the guarded document, never inferred from the opener tab', async (t) => {

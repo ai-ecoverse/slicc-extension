@@ -348,6 +348,7 @@ async function activate(api, tabId) {
 }
 
 class Late extends Error {}
+class OriginMoved extends Error {}
 
 function bounded(promise, ms, label) {
   let timer;
@@ -1014,7 +1015,19 @@ class Connection {
     await bounded(this.api.debugger.detach({ tabId }), 5000, 'detach').catch(() => undefined);
   }
 
-  async inventory(tabId, tab, attempt = 0) {
+  async inventory(tabId, tab) {
+    for (let attempt = 0; attempt < 3 && this.tabState(tabId) === tab; attempt++) {
+      try {
+        const root = await this.inventoryRoot(tabId, tab);
+        if (root !== false) return root;
+      } catch (error) {
+        if (!(error instanceof OriginMoved) || attempt === 2) throw error;
+      }
+    }
+    return undefined;
+  }
+
+  async inventoryRoot(tabId, tab) {
     const read = (method, params) => this.send(tabId, method, params);
     let tree = await frameTree(read);
     if (!tree) return undefined;
@@ -1042,9 +1055,7 @@ class Connection {
       loaderId: main.loaderId,
       unreachableUrl: textOf(main.unreachableUrl),
     };
-    if (!(await this.indexFrames(tabId, tab, tree.frameTree))) {
-      return attempt < 2 ? this.inventory(tabId, tab, attempt + 1) : undefined;
-    }
+    if (!(await this.indexFrames(tabId, tab, tree.frameTree))) return false;
     tab.documents.remember(tree.frameTree);
     return {
       frameId: main.id,
@@ -1140,8 +1151,9 @@ class Connection {
     const revision = tab?.originRevision;
     const origin = await this.documentOrigin(tabId, frame.id).catch(() => undefined);
     const current = await this.frameOf(tabId, frame.id);
-    if (!frame.loaderId || current?.loaderId !== frame.loaderId || tab?.originRevision !== revision)
-      throw new Error(UNSETTLED);
+    if (!frame.loaderId || !current?.loaderId) throw new Error(UNSETTLED);
+    if (current.loaderId !== frame.loaderId || tab?.originRevision !== revision)
+      throw new OriginMoved(UNSETTLED);
     if (frameProtected(current)) {
       tab.frames.set(frame.id, true);
       tab.residual.delete(frame.id);
