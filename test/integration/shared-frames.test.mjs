@@ -87,6 +87,7 @@ async function observe(url, tag) {
             objectId: result.objectId,
             nodeId: paragraph.nodeId,
             styleSheetId: sheet.styleSheetId,
+            frameId: owner.frameId,
           };
         } finally {
           off();
@@ -122,7 +123,7 @@ for (const [transport, opaque] of Object.keys(entry).flatMap((name) => [
     }, url);
     const ids = early ?? (await observe(url, tag));
     const reads = await page.evaluate(
-      async ({ sessionId, ids }) => {
+      async ({ sessionId, ids, opaque }) => {
         const start = h.events.length;
         for (const method of ['Page.enable', 'DOM.enable', 'Accessibility.enable']) {
           await h.attempt(method, {}, sessionId);
@@ -178,10 +179,31 @@ for (const [transport, opaque] of Object.keys(entry).flatMap((name) => [
           { nodeId: fresh.result?.root?.nodeId, selector: 'p' },
           sessionId
         );
+        if (opaque)
+          await h.until(() =>
+            h.events
+              .slice(start)
+              .some(
+                (event) =>
+                  event.sessionId === sessionId &&
+                  event.method === 'CSS.styleSheetAdded' &&
+                  event.params?.header?.frameId === ids.frameId
+              )
+          );
         out.events = h.events.slice(start).filter((event) => event.sessionId === sessionId);
         return out;
       },
-      { sessionId: opened.sessionId, ids }
+      { sessionId: opened.sessionId, ids, opaque }
+    );
+    assert.deepEqual(reads.cssEnable, { result: {} }, 'CSS setup is not a stylesheet read');
+    const replayedSheet = reads.events.some(
+      (event) =>
+        event.method === 'CSS.styleSheetAdded' && event.params?.header?.frameId === ids.frameId
+    );
+    assert.equal(
+      replayedSheet,
+      opaque,
+      'CSS replay follows the child document’s content permission'
     );
     if (opaque) {
       assert.ok(
@@ -207,7 +229,6 @@ for (const [transport, opaque] of Object.keys(entry).flatMap((name) => [
         'function',
         'objects',
         'matched',
-        'cssEnable',
         'sheet',
         'classes',
         'media',

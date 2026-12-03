@@ -1,5 +1,6 @@
 import type { CDPPayload } from '@slicc/shared-ts';
 import {
+  confirmRecovery,
   errorContentMethod,
   errorView,
   frameAccessProtected,
@@ -2125,15 +2126,16 @@ export class TabShield {
     );
   }
 
-  private async refreshSetupLock(): Promise<void> {
+  private async refreshSetupLock(current?: () => boolean): Promise<boolean> {
     const epoch = this.epoch;
     const probe = ++this.setupProbe;
     this.setupLock = true;
     const raw = await this.readLive();
     const history = await shieldProbe(this.send('Page.getNavigationHistory', {})).catch(() => ({}));
     if (this.blockedFlag) refuse(PROTECTED_RULES.refusal);
-    if (this.epoch === epoch && this.setupProbe === probe)
-      this.setupLock = setupLocked(raw, history);
+    if (this.epoch !== epoch || this.setupProbe !== probe || (current && !current())) return false;
+    this.setupLock = setupLocked(raw, history);
+    return !this.setupLock;
   }
 
   private async subscribe(method: string, input: CDPPayload, forward: Send): Promise<CDPPayload> {
@@ -2669,6 +2671,7 @@ export class TabShield {
     if (!isObj(entry) || typeof entry['url'] !== 'string' || !entry['url'])
       refuse(UNSETTLED_REFUSAL);
     if (urlProtected(entry['url'])) {
+      this.setupProbe++;
       this.setupLock = true;
       onRefused?.(entry['url']);
       refuse(PROTECTED_RULES.refusal);
@@ -3079,7 +3082,13 @@ export class TabShield {
       isObj(params['frame']) &&
       !params['frame']['parentId']
     ) {
-      const check = this.refreshSetupLock();
+      const loader = params['frame']['loaderId'];
+      const current = () =>
+        !!loader &&
+        !this.blockedFlag &&
+        this.documents.frames.get(this.mainFrameId)?.loaderId === loader &&
+        !this.sealedDocument;
+      const check = confirmRecovery(() => this.refreshSetupLock(current), current);
       this.unlocking = check;
       return check
         .then(

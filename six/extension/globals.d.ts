@@ -29,6 +29,10 @@ declare module '*extension/guard.js' {
   export function originContentMethod(method: string, params?: Frame): boolean;
   export function sealedSetup(method: string): boolean;
   export function lockSetup(method: string): boolean;
+  export function confirmRecovery(
+    check: () => Promise<boolean>,
+    current: () => boolean
+  ): Promise<void>;
   export function setupLocked(tab: ChromeTab, history: Frame): boolean;
   export function sealedPayload(
     method: string,

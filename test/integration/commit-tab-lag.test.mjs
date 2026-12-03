@@ -253,10 +253,27 @@ for (const transport of ['seven', 'six-bridge']) {
     };
     assert.equal(await marker('locked'), false);
     await assert.rejects(f.command('DOM.getDocument', {}), /slicc: refused:/);
-    current = ordinary;
+    let release, entered;
+    const sampled = new Promise((resolve) => {
+      entered = resolve;
+    });
+    f.history((n) =>
+      n === 1
+        ? new Promise((resolve) => {
+            release = () => resolve({ currentIndex: 0, entries: [{ id: 1, url: protectedUrl }] });
+            entered();
+          })
+        : { currentIndex: 0, entries: [{ id: 1, url: current }] }
+    );
     f.reset(() => ({ id: 1, url: ordinary, status: 'complete' }));
-    await emit('Page.frameNavigated', { frame: frame(ordinary) });
-    assert.equal(await marker('recovered'), true);
+    const committing = emit('Page.frameNavigated', { frame: frame(ordinary) });
+    await sampled;
+    const recovered = marker('recovered');
+    current = ordinary;
+    release();
+    await committing;
+    assert.equal(await recovered, true);
+    assert.ok(f.historyReads() >= 2, 'the stale sample could not reopen the subscription');
     assert.deepEqual(await f.command('DOM.getDocument', {}), {});
     current = protectedUrl;
     await emit('Page.frameNavigated', {

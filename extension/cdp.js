@@ -11,6 +11,7 @@ if (typeof URL.canParse !== 'function') {
 
 import { DebuggerGate, debuggerDomain, FrameWitnessMoved } from './debugger.js';
 import {
+  confirmRecovery,
   errorContentMethod,
   errorView,
   frameAccessProtected,
@@ -1914,7 +1915,10 @@ class Connection {
     if (!entry || typeof entry.url !== 'string' || !entry.url) unsettled();
     if (urlProtected(guard, entry.url)) {
       const tab = this.tabState(tabId);
-      if (tab) tab.setupLock = true;
+      if (tab) {
+        tab.setupProbe = Symbol();
+        tab.setupLock = true;
+      }
       onRefused?.(entry.url);
       refusal();
     }
@@ -2204,7 +2208,7 @@ class Connection {
     return sealedMetadata(method, opened, tab.sealedFailedUrl, tab.residual.has(tab.mainFrameId));
   }
 
-  async refreshSetupLock(tabId, tab) {
+  async refreshSetupLock(tabId, tab, current) {
     const epoch = tab.epoch;
     const probe = Symbol();
     tab.setupProbe = probe;
@@ -2216,7 +2220,9 @@ class Connection {
       'subscription history'
     ).catch(() => undefined);
     if (this.tabState(tabId) !== tab || this.closed) refusal();
-    if (tab.epoch === epoch && tab.setupProbe === probe) tab.setupLock = setupLocked(raw, history);
+    if (tab.epoch !== epoch || tab.setupProbe !== probe || (current && !current())) return false;
+    tab.setupLock = setupLocked(raw, history);
+    return !tab.setupLock;
   }
 
   async subscribe(tabId, tab, method, params, sessionId) {
@@ -2955,7 +2961,13 @@ class Connection {
 
   async releaseSetupLock(tabId, tab, frame) {
     if (tab.setupLock && !frame.parentId && !frameContentProtected(frame)) {
-      const check = this.refreshSetupLock(tabId, tab);
+      const loader = frame.loaderId;
+      const current = () =>
+        !!loader &&
+        this.tabState(tabId) === tab &&
+        tab.documents.frames.get(tab.mainFrameId)?.loaderId === loader &&
+        !sealedRoot(tab);
+      const check = confirmRecovery(() => this.refreshSetupLock(tabId, tab, current), current);
       tab.unlocking = check;
       try {
         await check;
@@ -2966,7 +2978,7 @@ class Connection {
   }
 
   async trackEvent(tabId, tab, method, p) {
-    if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+    if (['Network.loadingFinished', 'Network.loadingFailed'].includes(method)) {
       tab.networkStreams.end(textOf(p.requestId));
     }
     if (method === 'Network.dataReceived' && typeof p.data === 'string') {
@@ -2989,7 +3001,8 @@ class Connection {
     if (this.hop(tabId, tab, method, p)) return;
     const watched = this.watch(tabId, tab, method, p);
     this.debuggerGate.revoke(tabId);
-    await this.afterWatch(tabId, tab, method, p, watched);
+    const recovery = this.afterWatch(tabId, tab, method, p, watched);
+    if (recovery !== undefined) await recovery;
     if (debuggerDomain(method)) {
       await this.debuggerGate.event(tabId, method, p);
       return;
@@ -3011,7 +3024,7 @@ class Connection {
   afterWatch(tabId, tab, method, p, watched) {
     if (method === 'Page.frameNavigated') {
       this.releaseHeldDocument(tabId, tab, p.frame ?? {}, watched === true);
-      if (!watched) return this.releaseSetupLock(tabId, tab, p.frame ?? {});
+      if (!watched && tab.setupLock) return this.releaseSetupLock(tabId, tab, p.frame ?? {});
     }
   }
 
@@ -3310,7 +3323,7 @@ class Connection {
     if (t || this.state.ownedTabs.has(tabId)) {
       const probe = t ?? { pageUrl: '' };
       if (!same && this.leaves(probe, textOf(change.url))) {
-        this.release(tabId);
+        void this.release(tabId);
       } else {
         void this.recheck(tabId);
       }

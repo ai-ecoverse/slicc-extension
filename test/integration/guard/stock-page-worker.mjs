@@ -51,7 +51,10 @@ parentPort.on('message', (packet) => {
     act(packet.op, packet.value).then(
       (result) => parentPort.postMessage({ reply: packet.id, result }),
       (error) =>
-        parentPort.postMessage({ reply: packet.id, error: String(error?.message ?? error) })
+        parentPort.postMessage({
+          reply: packet.id,
+          error: `stock ${packet.op}: ${String(error?.message ?? error)}`,
+        })
     );
   } else {
     const waiter = pending.get(packet.id);

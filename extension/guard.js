@@ -210,6 +210,14 @@ export function lockSetup(method) {
   );
 }
 
+export async function confirmRecovery(check, current) {
+  const deadline = performance.now() + 250;
+  while (current()) {
+    if ((await check()) || performance.now() >= deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 export function setupLocked(tab, history) {
   const url = history?.entries?.[history.currentIndex]?.url;
   return (
