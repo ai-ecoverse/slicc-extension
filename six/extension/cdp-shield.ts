@@ -7,6 +7,7 @@ import {
   frameProtected,
   guard,
   initScriptPrefix,
+  lockSetup,
   nativeRootProtected,
   originContentMethod,
   sealedContentEvent,
@@ -16,6 +17,7 @@ import {
   sealedMetadata,
   sealedPayload,
   sealedSetup,
+  setupLocked,
 } from '../../extension/guard.js';
 import {
   boundIds,
@@ -1237,6 +1239,8 @@ const DISCOVERY_EVENTS = new Set([
   'Target.targetInfoChanged',
   'Target.targetDestroyed',
   'Target.targetCrashed',
+  'Target.attachedToTarget',
+  'Target.detachedFromTarget',
 ]);
 
 const ERROR_PAGE_READS = new Set([
@@ -1852,6 +1856,9 @@ export class TabShield {
   private readonly cut = new Set<unknown>();
   private mainFrameId = '';
   private sealedFailedUrl = '';
+  private setupLock = false;
+  private unlocking: Promise<void> | undefined;
+  private setupProbe = 0;
   private readonly sealedChildren = new Set<string>();
 
   get sealedEvents(): boolean {
@@ -1863,6 +1870,8 @@ export class TabShield {
   }
 
   eventParams(method: string, params: CDPPayload): CDPPayload | undefined {
+    if (this.setupLock && (sealedContentEvent(method) || method.startsWith('Network.')))
+      return undefined;
     return this.sealedEvents ? sealedEventParams(method, params) : params;
   }
 
@@ -2056,11 +2065,11 @@ export class TabShield {
     forward: Send
   ): Promise<CDPPayload> {
     const input = method === 'Runtime.addBinding' ? scopedBinding(params ?? {}) : (params ?? {});
-    await this.checkOriginRead(method, input);
     if (this.blockedFlag) refuse(PROTECTED_RULES.refusal);
+    if (lockSetup(method)) return this.subscribe(method, input, forward);
+    await this.checkOriginRead(method, input);
     await this.gate(method, input);
     await this.admit(method, input);
-    if (await this.subscription(method, input, params, forward)) return {};
     const about = method === 'Page.navigate' ? aboutUrl(input['url']) : undefined;
     if (about) return this.openBlank(input, about);
     const rewritten = this.rewrite(method, input);
@@ -2116,12 +2125,21 @@ export class TabShield {
     );
   }
 
-  private async subscription(
-    method: string,
-    input: CDPPayload,
-    params: CDPPayload | undefined,
-    forward: Send
-  ): Promise<boolean> {
+  private async refreshSetupLock(): Promise<void> {
+    const epoch = this.epoch;
+    const probe = ++this.setupProbe;
+    this.setupLock = true;
+    const raw = await this.readLive();
+    const history = await shieldProbe(this.send('Page.getNavigationHistory', {})).catch(() => ({}));
+    if (this.blockedFlag) refuse(PROTECTED_RULES.refusal);
+    if (this.epoch === epoch && this.setupProbe === probe)
+      this.setupLock = setupLocked(raw, history);
+  }
+
+  private async subscribe(method: string, input: CDPPayload, forward: Send): Promise<CDPPayload> {
+    this.admitUrls(method, input);
+    this.admitWorlds(method, input);
+    await this.refreshSetupLock();
     if (
       [
         'Runtime.enable',
@@ -2129,13 +2147,12 @@ export class TabShield {
         'Page.enable',
         'Page.disable',
         'Page.setLifecycleEventsEnabled',
+        'Target.setAutoAttach',
       ].includes(method)
     )
-      return true;
-    if (!this.sealedDocument || !sealedSetup(method) || method.startsWith('Fetch.')) return false;
-    await this.gate(method, input);
-    await forward(method, params);
-    return true;
+      return {};
+    await forward(method, input);
+    return {};
   }
 
   private frameHidden(frame: CDPPayload): boolean {
@@ -2569,6 +2586,10 @@ export class TabShield {
       return;
     }
     let tab = await this.readLive();
+    if (this.setupLock && errorContentMethod(method, tab.url, params)) {
+      await this.refreshSetupLock();
+      if (this.setupLock) refuse(PROTECTED_RULES.refusal);
+    }
     const confirmed = await this.confirmedError(tab);
     if (
       errorContentMethod(method, tab.url, params) &&
@@ -2648,6 +2669,7 @@ export class TabShield {
     if (!isObj(entry) || typeof entry['url'] !== 'string' || !entry['url'])
       refuse(UNSETTLED_REFUSAL);
     if (urlProtected(entry['url'])) {
+      this.setupLock = true;
       onRefused?.(entry['url']);
       refuse(PROTECTED_RULES.refusal);
     }
@@ -2803,9 +2825,6 @@ export class TabShield {
     }
     if (method === 'Target.getTargetInfo' && params['targetId'] !== undefined) {
       refuse('Target.getTargetInfo of another target is not supported on a page session');
-    }
-    if (method === 'Target.setAutoAttach' && params['autoAttach'] === true) {
-      refuse('auto-attach is not supported by the extension bridge');
     }
     if (method === 'Network.setBypassServiceWorker' && params['bypass'] !== true) {
       refuse("service workers stay bypassed so seven's pages cannot load from cache");
@@ -2973,6 +2992,7 @@ export class TabShield {
   }
 
   onEvent(method: string, params: CDPPayload | undefined): ShieldEvent[] | Promise<ShieldEvent[]> {
+    if (this.blockedFlag) return [];
     const p = params ?? {};
     if (invalidates(method, p)) this.invalidate();
     return this.projectFailedRead(method, p) ?? this.trackEvent(method, p);
@@ -3053,6 +3073,35 @@ export class TabShield {
 
   private finishEvent(method: string, params: CDPPayload): ShieldEvent[] | Promise<ShieldEvent[]> {
     if (DISCOVERY_EVENTS.has(method)) return [];
+    if (
+      this.setupLock &&
+      method === 'Page.frameNavigated' &&
+      isObj(params['frame']) &&
+      !params['frame']['parentId']
+    ) {
+      const check = this.refreshSetupLock();
+      this.unlocking = check;
+      return check
+        .then(
+          () => this.deliver({ method, params }),
+          () => []
+        )
+        .finally(() => {
+          if (this.unlocking === check) this.unlocking = undefined;
+        });
+    }
+    if (this.setupLock && sealedContentEvent(method)) {
+      const revision = this.frameRevision;
+      return (
+        this.unlocking?.then(
+          () =>
+            this.setupLock || this.blockedFlag || this.frameRevision !== revision
+              ? []
+              : this.finishEvent(method, params),
+          () => []
+        ) ?? []
+      );
+    }
     if (errorPageRead(method)) return this.finishRead(method, params);
     if (!method.startsWith('Target.')) return this.deliver({ method, params });
     if (isObj(params['targetInfo']) && isProtectedTargetType(params['targetInfo']['type']))

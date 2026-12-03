@@ -17,6 +17,7 @@ import {
   frameContentProtected,
   frameProtected,
   guard,
+  lockSetup,
   matchingFailure,
   nativeRootProtected,
   originContentMethod,
@@ -27,6 +28,7 @@ import {
   sealedMetadata,
   sealedPayload,
   sealedSetup,
+  setupLocked,
 } from './guard.js';
 import { protectedRules } from './protected-rules.js';
 import {
@@ -185,6 +187,10 @@ function sealedRoot(tab) {
 
 function sealsEvents(tab) {
   return tab && (tab.sealedFailedUrl || tab.residual.size || tab.sealedChildren.size);
+}
+
+function holdsContentEvents(tab) {
+  return tab.setupLock || sealsEvents(tab);
 }
 
 function unsettled() {
@@ -443,6 +449,12 @@ class Connection {
     const tab = this.tabState(this.state.sessions.get(message.sessionId)?.tabId);
     let out;
     try {
+      if (
+        message.method &&
+        tab?.setupLock &&
+        (sealedContentEvent(message.method) || message.method.startsWith('Network.'))
+      )
+        return;
       if (message.method && sealsEvents(tab)) {
         const params = sealedEventParams(message.method, message.params);
         if (!params) return;
@@ -1901,6 +1913,8 @@ class Connection {
     const entry = history?.entries?.[history.currentIndex];
     if (!entry || typeof entry.url !== 'string' || !entry.url) unsettled();
     if (urlProtected(guard, entry.url)) {
+      const tab = this.tabState(tabId);
+      if (tab) tab.setupLock = true;
       onRefused?.(entry.url);
       refusal();
     }
@@ -1967,6 +1981,12 @@ class Connection {
     );
   }
 
+  async checkSetupLock(tabId, tab, method, params, raw, replying) {
+    if (!tab?.setupLock || replying || !errorContentMethod(method, raw.url, params)) return;
+    await this.refreshSetupLock(tabId, tab);
+    if (tab.setupLock) refusal();
+  }
+
   async admit(tabId, tab, method, params, sessionId) {
     let raw = await readTab(this.api, tabId);
     const pause = tab?.paused.get(textOf(params?.requestId));
@@ -1977,6 +1997,7 @@ class Connection {
       pause.owner === sessionId &&
       !pause.claimed &&
       this.state.sessions.get(sessionId)?.tabId === tabId;
+    await this.checkSetupLock(tabId, tab, method, params, raw, replying);
     const confirmed = !replying && (await this.confirmedError(tabId, raw));
     if (
       !replying &&
@@ -2125,6 +2146,7 @@ class Connection {
     const session = this.sessionOf(sessionId);
     const { tabId } = session;
     const tab = this.tabState(tabId);
+    if (lockSetup(method)) return this.subscribe(tabId, tab, method, params, sessionId);
     const seen = await this.admit(tabId, tab, method, params, sessionId);
     tab.pageUrl = seen.url;
     if (method.startsWith('Target.')) {
@@ -2158,7 +2180,6 @@ class Connection {
       return this.answer(tabId, method, params);
     }
     const forwarded = outgoing(message, params);
-    if (await this.subscription(tabId, tab, method, params, sessionId, forwarded)) return {};
     const about = method === 'Page.navigate' ? aboutUrl(params.url) : undefined;
     if (about) return this.openBlank(tabId, params, about);
     if (method === 'Page.bringToFront') await activate(this.api, tabId);
@@ -2183,16 +2204,30 @@ class Connection {
     return sealedMetadata(method, opened, tab.sealedFailedUrl, tab.residual.has(tab.mainFrameId));
   }
 
-  async subscription(tabId, tab, method, params, sessionId, forwarded) {
-    if (['Runtime.enable', 'Runtime.disable'].includes(method)) {
-      this.runtimeSwitch(tab, method, sessionId);
-      return true;
-    }
-    if (this.pageSwitch(tab, method, params, sessionId)) return true;
-    if (!sealedRoot(tab) || !sealedSetup(method)) return false;
-    await this.admit(tabId, tab, method, params, sessionId);
-    await this.send(tabId, method, forwarded);
-    return true;
+  async refreshSetupLock(tabId, tab) {
+    const epoch = tab.epoch;
+    const probe = Symbol();
+    tab.setupProbe = probe;
+    tab.setupLock = true;
+    const raw = await readTab(this.api, tabId);
+    const history = await bounded(
+      this.send(tabId, 'Page.getNavigationHistory', {}),
+      2000,
+      'subscription history'
+    ).catch(() => undefined);
+    if (this.tabState(tabId) !== tab || this.closed) refusal();
+    if (tab.epoch === epoch && tab.setupProbe === probe) tab.setupLock = setupLocked(raw, history);
+  }
+
+  async subscribe(tabId, tab, method, params, sessionId) {
+    if (!tab) refusal();
+    this.checkParams(method, params, tab);
+    await this.refreshSetupLock(tabId, tab);
+    if (method === 'Target.setAutoAttach') return {};
+    if (method === 'Runtime.enable' || method === 'Runtime.disable')
+      return this.runtimeSwitch(tab, method, sessionId);
+    if (!this.pageSwitch(tab, method, params, sessionId)) await this.send(tabId, method, params);
+    return {};
   }
 
   pageSwitch(tab, method, params, sessionId) {
@@ -2908,8 +2943,26 @@ class Connection {
   }
 
   async routeEvent(tabId, tab, method, p) {
+    const unlocking = tab.unlocking;
+    if (unlocking && sealedContentEvent(method)) {
+      const revision = tab.originRevision;
+      await unlocking;
+      if (this.tabState(tabId) !== tab || tab.originRevision !== revision) return;
+    }
     if (this.projectFailedRead(tabId, tab, method, p)) return;
     return this.trackEvent(tabId, tab, method, p);
+  }
+
+  async releaseSetupLock(tabId, tab, frame) {
+    if (tab.setupLock && !frame.parentId && !frameContentProtected(frame)) {
+      const check = this.refreshSetupLock(tabId, tab);
+      tab.unlocking = check;
+      try {
+        await check;
+      } finally {
+        if (tab.unlocking === check) tab.unlocking = undefined;
+      }
+    }
   }
 
   async trackEvent(tabId, tab, method, p) {
@@ -2936,12 +2989,12 @@ class Connection {
     if (this.hop(tabId, tab, method, p)) return;
     const watched = this.watch(tabId, tab, method, p);
     this.debuggerGate.revoke(tabId);
-    this.afterWatch(tabId, tab, method, p, watched);
+    await this.afterWatch(tabId, tab, method, p, watched);
     if (debuggerDomain(method)) {
       await this.debuggerGate.event(tabId, method, p);
       return;
     }
-    if (watched || (sealsEvents(tab) && sealedContentEvent(method))) return;
+    if (watched || (holdsContentEvents(tab) && sealedContentEvent(method))) return;
     if (profiled(method) && tab.worlds.foreign) return;
     if (this.fenceEvent(tabId, tab, method, p)) return;
     if (errorPageRead(method)) {
@@ -2958,6 +3011,7 @@ class Connection {
   afterWatch(tabId, tab, method, p, watched) {
     if (method === 'Page.frameNavigated') {
       this.releaseHeldDocument(tabId, tab, p.frame ?? {}, watched === true);
+      if (!watched) return this.releaseSetupLock(tabId, tab, p.frame ?? {});
     }
   }
 

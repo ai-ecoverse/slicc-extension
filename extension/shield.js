@@ -102,7 +102,8 @@ export const UNSEEN = engine.refusal('request.unseen');
 
 export function refusedOutright(method, params, sessionId) {
   const reason = OUTRIGHT.get(method);
-  if (reason) return `slicc: refused: ${reason}`;
+  if (reason && !(method === 'Target.setAutoAttach' && typeof sessionId === 'string'))
+    return `slicc: refused: ${reason}`;
   if (
     (method === 'Browser.setPermission' || method === 'Browser.grantPermissions') &&
     typeof params?.origin !== 'string'

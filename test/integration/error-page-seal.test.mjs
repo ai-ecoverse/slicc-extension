@@ -687,9 +687,10 @@ async function row(chrome, page, worker, transport, variant) {
         assert.equal(target?.title, origin, 'target title');
       }
     }
-    if (scoped)
-      for (const answer of scoped)
-        assert.match(answer.error ?? '', /^slicc: refused:/, 'child session');
+    if (scoped) {
+      assert.match(scoped[0].error ?? '', /^slicc: refused:/, 'child session');
+      assert.deepEqual(scoped[1], { result: {} }, 'auto-attach setup grants no child session');
+    }
   } finally {
     await worker.evaluate(
       'delete globalThis.__sealLagTab; delete globalThis.__sealLagMs; delete globalThis.__sealFlakeTree; delete globalThis.__sealFlakeFrames; globalThis.__sealHold?.release?.(); delete globalThis.__sealHold; true'

@@ -113,11 +113,25 @@ export class Worlds {
   add(context: CDPPayload, kind: WorldKind): boolean {
     const hidden = kind !== undefined;
     const id = context['id'];
+    const unique = context['uniqueId'];
     if (typeof id === 'number') {
       const before = this.ids.get(id);
-      this.ids.set(id, { hidden: hidden || before?.hidden === true, context });
+      const replacement =
+        !hidden &&
+        isObj(context['auxData']) &&
+        context['auxData']['isDefault'] === true &&
+        typeof unique === 'string' &&
+        unique !== '' &&
+        this.uniques.get(unique) !== true &&
+        before?.context === undefined;
+      this.ids.set(id, {
+        hidden:
+          hidden ||
+          (before?.hidden === true && !replacement) ||
+          (typeof unique === 'string' && this.uniques.get(unique) === true),
+        context,
+      });
     }
-    const unique = context['uniqueId'];
     if (typeof unique === 'string') {
       this.uniques.set(unique, hidden || this.uniques.get(unique) === true);
     }
@@ -135,13 +149,19 @@ export class Worlds {
 
   remove(id: unknown): boolean {
     if (typeof id !== 'number') return false;
-    if (this.ids.get(id)?.hidden) return true;
+    if (this.ids.get(id)?.hidden) {
+      this.ids.set(id, { hidden: true, context: undefined });
+      return true;
+    }
     this.ids.delete(id);
     return false;
   }
 
   clear(): void {
-    for (const [id, entry] of this.ids) if (!entry.hidden) this.ids.delete(id);
+    for (const [id, entry] of this.ids) {
+      if (entry.hidden) this.ids.set(id, { hidden: true, context: undefined });
+      else this.ids.delete(id);
+    }
   }
 
   named(name: unknown): boolean {

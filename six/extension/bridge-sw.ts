@@ -706,8 +706,13 @@ export function buildDefaultBridgeSwDeps(overrides?: Partial<BridgeSwDeps>): Bri
       return result ?? {};
     },
     subscribeDebuggerEvents: (handler) => {
-      const wrapped = (source: { tabId: number }, method: string, params?: CDPPayload): void =>
-        handler(source.tabId, method, params);
+      const wrapped = (
+        source: { tabId: number; sessionId?: string },
+        method: string,
+        params?: CDPPayload
+      ): void => {
+        if (source.sessionId === undefined) handler(source.tabId, method, params);
+      };
       chrome.debugger.onEvent.addListener(wrapped);
       return () => chrome.debugger.onEvent.removeListener(wrapped);
     },
@@ -1038,7 +1043,6 @@ async function dispatchCdpCommand(
   const shield = tabShields.get(tabId);
   if (!shield) throw new Error(`${PROTECTED_REFUSAL} (the tab is not guarded)`);
   if (method === 'Target.autoAttachRelated') throw new Error(AUTO_ATTACH_RELATED_REFUSAL);
-  if (method === 'Target.setAutoAttach' && params?.['autoAttach'] === false) return {};
   const result = await shield.command(method, params, async (m, p) =>
     deps.sendDebuggerCommand(tabId, m, await deps.maybeUnmaskCdpFrame(tabId, m, p))
   );

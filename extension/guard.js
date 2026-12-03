@@ -200,6 +200,28 @@ export function errorView(tab) {
   };
 }
 
+export function lockSetup(method) {
+  return (
+    protectedRules.sealedAllowed.includes(method) &&
+    (method === 'Target.setAutoAttach' ||
+      method === 'Page.setLifecycleEventsEnabled' ||
+      method.startsWith('Emulation.') ||
+      (sealedSetup(method) && !method.startsWith('Fetch.')))
+  );
+}
+
+export function setupLocked(tab, history) {
+  const url = history?.entries?.[history.currentIndex]?.url;
+  return (
+    !tab ||
+    typeof url !== 'string' ||
+    !url ||
+    [tab.url, tab.pendingUrl, url].some(
+      (value) => typeof value === 'string' && decisions.url(value)
+    )
+  );
+}
+
 export function sealedSetup(method) {
   return (
     protectedRules.sealedAllowed.includes(method) &&

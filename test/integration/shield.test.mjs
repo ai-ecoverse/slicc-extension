@@ -243,10 +243,10 @@ for (const transport of transports) {
         await h.close(targetId);
         return answer;
       }, `${ordinary}/start`);
-      assert.equal(
-        shielded.error,
-        'slicc: refused: auto-attach is not supported by the extension bridge',
-        'the six shield refuses auto-attach on an attached session'
+      assert.deepEqual(
+        shielded,
+        { result: {} },
+        'the attached session acknowledges setup without exposing a child'
       );
     });
 

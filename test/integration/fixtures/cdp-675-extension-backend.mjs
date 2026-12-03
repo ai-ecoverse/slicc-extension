@@ -76,6 +76,8 @@ export async function backend() {
           if (stall) return new Promise(() => {});
           return { frameTree: { frame: { ...frame } } };
         }
+        if (method === 'Page.getNavigationHistory')
+          return { currentIndex: 0, entries: [{ url: workerTab.url }] };
         if (method === 'Page.createIsolatedWorld') return { executionContextId: 999 };
         if (method === 'Debugger.setInstrumentationBreakpoint')
           return { breakpointId: 'instrumentation' };

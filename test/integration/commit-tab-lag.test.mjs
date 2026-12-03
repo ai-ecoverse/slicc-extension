@@ -113,7 +113,7 @@ async function fixture(transport) {
     matching = () => {
       tab.pageUrl = protectedUrl;
     };
-    command = (method = 'Network.enable', params = {}) =>
+    command = (method = 'Page.getLayoutMetrics', params = {}) =>
       connection.dispatch({ method, params, sessionId });
     owner = () => {
       failed();
@@ -151,7 +151,8 @@ async function fixture(transport) {
     matching = () => {
       shield.frames.set('ROOT', [protectedUrl, new URL(protectedUrl).origin]);
     };
-    command = (method = 'Network.enable', params = {}) => shield.command(method, params, send);
+    command = (method = 'Page.getLayoutMetrics', params = {}) =>
+      shield.command(method, params, send);
     attempt = async (method, params = {}) => {
       let message;
       try {
@@ -219,6 +220,54 @@ async function fixture(transport) {
 }
 
 for (const transport of ['seven', 'six-bridge']) {
+  test(`${transport}: stock setup stays active through history lock, ordinary recovery and protected Back`, async (t) => {
+    const f = await fixture(transport);
+    t.after(f.close);
+    let current = protectedUrl;
+    f.reset(() => ({ id: 1, url: ordinary, status: 'loading' }));
+    f.history(() => ({ currentIndex: 0, entries: [{ id: 1, url: current }] }));
+    const emit = async (method, params) => {
+      if (transport === 'seven') await f.control.connection.onEvent({ tabId: 1 }, method, params);
+      else for (const row of await f.control.shield.onEvent(method, params)) f.published.push(row);
+    };
+    for (const method of [
+      'Runtime.enable',
+      'Page.enable',
+      'Network.enable',
+      'DOM.enable',
+      'CSS.enable',
+      'Log.enable',
+      'Target.setAutoAttach',
+      'Emulation.setDeviceMetricsOverride',
+      'Emulation.setTouchEmulationEnabled',
+    ]) {
+      const params =
+        method === 'Target.setAutoAttach'
+          ? { autoAttach: true, flatten: true, waitForDebuggerOnStart: true }
+          : {};
+      assert.deepEqual(await f.command(method, params), {}, method);
+    }
+    const marker = async (text) => {
+      await emit('Log.entryAdded', { entry: { text } });
+      return f.published.some((row) => row.params?.entry?.text === text);
+    };
+    assert.equal(await marker('locked'), false);
+    await assert.rejects(f.command('DOM.getDocument', {}), /slicc: refused:/);
+    current = ordinary;
+    f.reset(() => ({ id: 1, url: ordinary, status: 'complete' }));
+    await emit('Page.frameNavigated', { frame: frame(ordinary) });
+    assert.equal(await marker('recovered'), true);
+    assert.deepEqual(await f.command('DOM.getDocument', {}), {});
+    current = protectedUrl;
+    await emit('Page.frameNavigated', {
+      type: 'BackForwardCacheRestore',
+      frame: frame(protectedUrl),
+    });
+    assert.equal(await marker('protected-back'), false);
+    await assert.rejects(f.command('DOM.getDocument', {}), /slicc: refused:|No tab attached/);
+    assert.ok(!f.forwarded.includes('Log.enable'), 'recovery did not subscribe again');
+  });
+
   test(`${transport}: a committed ordinary document waits for fresh tab admission`, async (t) => {
     const f = await fixture(transport);
     t.after(f.close);
@@ -226,7 +275,7 @@ for (const transport of ['seven', 'six-bridge']) {
     const result = await f.command();
     assert.deepEqual(result, {});
     assert.ok(f.reads() >= 4);
-    assert.equal(f.forwarded.filter((method) => method === 'Network.enable').length, 1);
+    assert.equal(f.forwarded.filter((method) => method === 'Page.getLayoutMetrics').length, 1);
   });
 
   test(`${transport}: an unchanged protected tab exhausts the bound without forwarding`, async (t) => {
@@ -352,7 +401,7 @@ for (const transport of ['seven', 'six-bridge']) {
     f.history(() => ({ currentIndex: 0, entries: [{ id: 1, url: protectedUrl }] }));
     await assert.rejects(f.command(), /^Error: slicc: refused:/);
     assert.ok(f.reads() > 1);
-    assert.equal(f.forwarded.filter((method) => method === 'Network.enable').length, 0);
+    assert.equal(f.forwarded.filter((method) => method === 'Page.getLayoutMetrics').length, 0);
   });
 
   test(`${transport}: missing history remains immediately fail closed`, async (t) => {
@@ -377,7 +426,7 @@ for (const transport of ['seven', 'six-bridge']) {
       await assert.rejects(f.command(), /^Error: slicc: refused:/);
       assert.equal(f.reads(), 1);
       assert.equal(f.retries(), 0);
-      assert.equal(f.forwarded.filter((method) => method === 'Network.enable').length, 0);
+      assert.equal(f.forwarded.filter((method) => method === 'Page.getLayoutMetrics').length, 0);
     });
   }
 
@@ -394,7 +443,7 @@ for (const transport of ['seven', 'six-bridge']) {
       await assert.rejects(f.command(), /^Error: slicc: refused:/);
       assert.equal(f.reads(), 1);
       assert.equal(f.retries(), 0);
-      assert.equal(f.forwarded.filter((method) => method === 'Network.enable').length, 0);
+      assert.equal(f.forwarded.filter((method) => method === 'Page.getLayoutMetrics').length, 0);
     });
   }
 
@@ -417,7 +466,7 @@ for (const transport of ['seven', 'six-bridge']) {
     if (transport === 'seven') assert.equal(f.control.connection.state.failed.has(1), true);
     assert.equal(f.reads(), 1);
     assert.equal(f.retries(), 0);
-    assert.equal(f.forwarded.filter((method) => method === 'Network.enable').length, 0);
+    assert.equal(f.forwarded.filter((method) => method === 'Page.getLayoutMetrics').length, 0);
   });
 
   if (transport === 'seven') {
@@ -433,7 +482,7 @@ for (const transport of ['seven', 'six-bridge']) {
       await assert.rejects(f.command(), /^Error: slicc: refused:/);
       assert.equal(f.reads(), 1);
       assert.equal(f.retries(), 0);
-      assert.equal(f.forwarded.filter((method) => method === 'Network.enable').length, 0);
+      assert.equal(f.forwarded.filter((method) => method === 'Page.getLayoutMetrics').length, 0);
     });
 
     test('seven: absent tab state is refused without retry', async (t) => {
@@ -460,11 +509,11 @@ for (const transport of ['seven', 'six-bridge']) {
         await assert.rejects(f.command(), /^Error: slicc: refused:/);
         assert.equal(f.reads(), 2);
         assert.equal(f.retries(), 1);
-        assert.equal(f.forwarded.filter((method) => method === 'Network.enable').length, 0);
+        assert.equal(f.forwarded.filter((method) => method === 'Page.getLayoutMetrics').length, 0);
       });
     }
 
-    test('seven: Page.enable rechecks admission and never enters return checks', async (t) => {
+    test('seven: an existing Page subscription does not wait for stale content admission', async (t) => {
       const f = await fixture(transport);
       t.after(f.close);
       f.reset((reads) => ({
@@ -473,7 +522,7 @@ for (const transport of ['seven', 'six-bridge']) {
         status: 'complete',
       }));
       assert.deepEqual(await f.command('Page.enable'), {});
-      assert.equal(f.retries(), 1);
+      assert.equal(f.retries(), 0);
       assert.equal(f.historyReads(), 1);
       assert.equal(f.forwarded.filter((method) => method === 'Page.enable').length, 0);
     });
@@ -488,7 +537,7 @@ for (const transport of ['seven', 'six-bridge']) {
       await assert.rejects(f.command(), /^Error: slicc: refused:/);
       assert.equal(f.reads(), 2);
       assert.equal(f.retries(), 1);
-      assert.equal(f.forwarded.filter((method) => method === 'Network.enable').length, 0);
+      assert.equal(f.forwarded.filter((method) => method === 'Page.getLayoutMetrics').length, 0);
     });
   }
 
