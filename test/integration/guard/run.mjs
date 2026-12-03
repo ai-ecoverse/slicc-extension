@@ -17,6 +17,7 @@ import { traceBurst } from './burst.mjs';
 import {
   capabilities,
   carrier,
+  cdpError,
   entries,
   report,
   send,
@@ -284,10 +285,7 @@ async function browser(extra = []) {
         const answer = await call([method, local, ...(session === undefined ? [] : [session])]);
         if (answer.ok) return asGiven(answer.result);
         const error = new Error(answer.message);
-        error.cdp = {
-          message: answer.message,
-          ...(answer.code === undefined ? {} : { code: answer.code }),
-        };
+        error.cdp = cdpError(answer);
         throw error;
       },
       waitEvent: (predicate, ms = 10000) => waitEvent(events, predicate, ms),

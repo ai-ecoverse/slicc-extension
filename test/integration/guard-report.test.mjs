@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { carrier, carriers, entries, report, strict } from './guard/guard.mjs';
+import { carrier, carriers, cdpError, entries, report, strict } from './guard/guard.mjs';
 
 const set = JSON.parse(
   await readFile(
@@ -9,6 +9,19 @@ const set = JSON.parse(
   )
 );
 const runnable = set.vectors.find((vector) => vector.kind === 'cdp');
+
+test('the guard runner receives the real CDP error code on both extension bridges', () => {
+  const wire = { code: -32601, message: "'DOMStorage.enable' wasn't found" };
+  assert.deepEqual(cdpError(wire), wire);
+  assert.deepEqual(cdpError({ message: JSON.stringify(wire) }), wire);
+  for (const message of [
+    'slicc: refused: protected',
+    "method wasn't found",
+    '{"code":"-32601"}',
+    'null',
+  ])
+    assert.deepEqual(cdpError({ message }), { message });
+});
 
 function row(status, extra = {}) {
   return {
