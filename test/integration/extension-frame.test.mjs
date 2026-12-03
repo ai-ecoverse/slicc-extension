@@ -10,7 +10,7 @@ const entry = {
   'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const FRAME =
-  "slicc: refused: another browser extension has a frame in this tab, and Chrome doesn't let one extension debug another's frames; reload the tab, which clears that frame until the extension adds it again, or drive the tab through the linked slicc CLI";
+  'slicc: refused: this browser connection cannot address another extension’s frame. Choose a different frame.';
 const fixture = `chrome-extension://${fixtureId}`;
 const frameUrl = `${fixture}/frame.html`;
 

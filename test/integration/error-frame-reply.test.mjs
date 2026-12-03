@@ -320,7 +320,7 @@ test('an unrelated child read failure does not change a known ordinary error ver
 });
 
 test('a protected failed URL is attributed by URL, not child enumeration order', async (t) => {
-  const protectedUrl = 'https://vault.sliccy.ai/error';
+  const protectedUrl = 'https://vault.sliccy.ai/auth/callback';
   const fixture = await fixtureFor(t, {
     frames: [root(), native(7, ORDINARY_FAILED, true), native(8, protectedUrl, true)],
     children: [
@@ -345,7 +345,7 @@ test('placement refuses an ambiguous attribution rather than guessing which nati
       {
         sessionId: 'second-session',
         target: 'SECOND_TARGET',
-        tree: errorRoot('SECOND_TARGET', 'https://vault.sliccy.ai/SECOND_CANARY'),
+        tree: errorRoot('SECOND_TARGET', 'https://vault.sliccy.ai/auth/callback?SECOND_CANARY'),
       },
     ],
   });

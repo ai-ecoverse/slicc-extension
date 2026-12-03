@@ -314,7 +314,7 @@ test('675 extension the existing other-extension latch and refusal text are unch
   const reply = await fixture.command('Debugger.enable');
   assert.equal(
     reply.error,
-    'slicc: refused: a browser extension runs scripts in this page, and profiling it would expose them'
+    'slicc: refused: this profile could include an extension’s scripts. Profile only an isolated, ordinary context.'
   );
   assert.equal(
     fixture.calls.slice(before).some((call) => call.method === 'Debugger.enable'),

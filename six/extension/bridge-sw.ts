@@ -12,6 +12,7 @@ import {
   SLICC_HOSTED_ORIGIN,
   type TargetInfo,
 } from '@slicc/shared-ts';
+import { errorDocuments, errorView, verifiedErrorRoot } from '../../extension/guard.js';
 import {
   ABOUT_WRAPPED,
   Bounded,
@@ -32,6 +33,7 @@ import {
 } from './leader-document.js';
 import { tabHasProtectedFrame } from './protected-frames-sw.js';
 import {
+  inheritsOrigin,
   isProtectedTab,
   isProtectedTarget,
   isProtectedUrl,
@@ -120,7 +122,6 @@ function exactTabId(targetId: string): number {
   return tabId;
 }
 
-const ERROR_PAGE = 'chrome-error://chromewebdata/';
 const DISCOVERY_REFUSAL =
   'slicc: refused: the extension bridge does not report target discovery events';
 const AUTO_ATTACH_RELATED_REFUSAL =
@@ -142,12 +143,6 @@ function failuresOf(tabId: number): Bounded<true> {
   return fresh;
 }
 
-function failedView(tabId: number, tab: ChromeTab | undefined): ChromeTab | undefined {
-  if (!tab || !failedBefore(tabId, tab.url)) return tab;
-  const pending = failedBefore(tabId, tab.pendingUrl) ? '' : tab.pendingUrl;
-  return { ...tab, url: ERROR_PAGE, title: '', pendingUrl: pending };
-}
-
 async function confirmFailure(tabId: number, deps: BridgeSwDeps): Promise<void> {
   const tab = await deps.getTab(tabId);
   if (!failedBefore(tabId, tab?.url) && !failedBefore(tabId, tab?.pendingUrl)) return;
@@ -159,8 +154,16 @@ async function confirmFailure(tabId: number, deps: BridgeSwDeps): Promise<void> 
   failedTabs.get(String(tabId))?.clear();
 }
 
-async function protectedNow(tabId: number, deps: BridgeSwDeps): Promise<boolean> {
-  return isProtectedTab(failedView(tabId, await deps.getTab(tabId)), deps.getTab);
+async function protectedNow(tabId: number, deps: BridgeSwDeps, attached = false): Promise<boolean> {
+  const tab = await deps.getTab(tabId);
+  if (!tab) return true;
+  if (!isProtectedTab(tab)) return false;
+  if (await errorDocuments(chrome)(tabId, tab)) return isProtectedTab(errorView(tab));
+  if (!attached && !tabShields.has(tabId) && !failedBefore(tabId, tab.url)) return true;
+  const tree = await deps.sendDebuggerCommand(tabId, 'Page.getFrameTree').catch(() => undefined);
+  const root = tree?.['frameTree'] as CDPPayload | undefined;
+  const frame = root?.['frame'] as CDPPayload | undefined;
+  return !verifiedErrorRoot(tab, frame) || isProtectedTab(errorView(tab));
 }
 
 async function guardedTab(params: CDPPayload, deps: BridgeSwDeps): Promise<number> {
@@ -332,6 +335,7 @@ const FRAME_EVENTS = [
 ] as const;
 
 export function installBridgeFrontListeners(deps: BridgeSwDeps): void {
+  errorDocuments(chrome);
   chrome.tabs.onActivated.addListener(noteBridgeTabActivated);
   chrome.windows.onRemoved.addListener(noteBridgeWindowRemoved);
   chrome.tabs.onCreated.addListener((tab) => noteBridgeTabOpened(tab.id, tab.openerTabId, deps));
@@ -544,7 +548,6 @@ async function ensureTabShield(tabId: number, deps: BridgeSwDeps): Promise<void>
     },
     failuresOf(tabId),
     () => deps.getTab(tabId),
-    (id) => deps.getTab(id),
     () => chrome.webNavigation.getAllFrames({ tabId })
   );
   tabShields.set(tabId, shield);
@@ -700,8 +703,13 @@ export function buildDefaultBridgeSwDeps(overrides?: Partial<BridgeSwDeps>): Bri
       return result ?? {};
     },
     subscribeDebuggerEvents: (handler) => {
-      const wrapped = (source: { tabId: number }, method: string, params?: CDPPayload): void =>
-        handler(source.tabId, method, params);
+      const wrapped = (
+        source: { tabId: number; sessionId?: string },
+        method: string,
+        params?: CDPPayload
+      ): void => {
+        if (source.sessionId === undefined) handler(source.tabId, method, params);
+      };
       chrome.debugger.onEvent.addListener(wrapped);
       return () => chrome.debugger.onEvent.removeListener(wrapped);
     },
@@ -914,6 +922,8 @@ async function handleBridgeMessage(
       const channelId = state.channelId;
       if (channelId === null) return;
       try {
+        params = tabShields.get(tabId)?.eventParams(method, params ?? {});
+        if (!params) return;
         port.postMessage({
           bridge: EXTENSION_BRIDGE_PROTOCOL_VERSION,
           channelId,
@@ -1025,12 +1035,12 @@ async function dispatchCdpCommand(
   const tabId = attachedTab(method, sessionId, state);
 
   if (method === 'Page.bringToFront') {
+    if (await protectedNow(tabId, deps)) throw new Error(PROTECTED_REFUSAL);
     await deps.activateTab(tabId);
   }
   const shield = tabShields.get(tabId);
   if (!shield) throw new Error(`${PROTECTED_REFUSAL} (the tab is not guarded)`);
   if (method === 'Target.autoAttachRelated') throw new Error(AUTO_ATTACH_RELATED_REFUSAL);
-  if (method === 'Target.setAutoAttach' && params?.['autoAttach'] === false) return {};
   const result = await shield.command(method, params, async (m, p) =>
     deps.sendDebuggerCommand(tabId, m, await deps.maybeUnmaskCdpFrame(tabId, m, p))
   );
@@ -1076,14 +1086,11 @@ function switchRuntime(method: string, tabId: number, state: PortState, shield: 
   }
 }
 
-async function targetSummary(
-  tabId: number,
-  tab: ChromeTab,
-  info: CDPPayload,
-  deps: BridgeSwDeps
-): Promise<CDPPayload> {
-  if (await isProtectedTab(tab, deps.getTab)) return redacted(info);
-  if (isProtectedTarget(info['url'] as string, false, 'unknown')) {
+async function targetSummary(tabId: number, tab: ChromeTab, info: CDPPayload): Promise<CDPPayload> {
+  const sealed = tabShields.get(tabId)?.sealedInfo(info);
+  if (sealed) return sealed;
+  if (isProtectedTab(tab)) return redacted(info);
+  if (inheritsOrigin(info['url'] as string)) {
     const shield = tabShields.get(tabId);
     return shield ? shield.popupInfo(info) : redacted(info);
   }
@@ -1107,7 +1114,7 @@ async function cdpGetTargets(
           attached: false,
           active: t.id === activeId,
         };
-        return { ...info, ...(await targetSummary(t.id, t, info, deps)) };
+        return { ...info, ...(await targetSummary(t.id, t, info)) };
       })
   );
   return { targetInfos } as BridgeTargetGetTargetsResult;
@@ -1148,7 +1155,7 @@ async function cdpAttachToTarget(
     }
   }
   await confirmFailure(tabId, deps);
-  if (await protectedNow(tabId, deps)) {
+  if (await protectedNow(tabId, deps, true)) {
     if (attachedNow || state.ownedTabs.has(tabId)) {
       await abortOwnedAttach(tabId, state, deps);
     }
@@ -1174,8 +1181,7 @@ async function cdpAttachToTarget(
     await abortOwnedAttach(tabId, state, deps);
     throw new Error(PROTECTED_REFUSAL);
   }
-  const viewed = failedView(tabId, tab) ?? tab;
-  if (await isProtectedTab(viewed, deps.getTab)) {
+  if (await protectedNow(tabId, deps)) {
     await abortOwnedAttach(tabId, state, deps);
     throw new Error(PROTECTED_REFUSAL);
   }
@@ -1194,7 +1200,7 @@ async function cdpAttachToTarget(
   };
   state.announce('Target.attachedToTarget', {
     sessionId,
-    targetInfo: await targetSummary(tabId, tab, info, deps),
+    targetInfo: await targetSummary(tabId, tab, info),
     waitingForDebugger: false,
   });
   return { sessionId };
@@ -1287,7 +1293,7 @@ async function cdpGetTargetInfo(params: CDPPayload, deps: BridgeSwDeps): Promise
     attached: false,
     canAccessOpener: false,
   };
-  return { targetInfo: await targetSummary(tabId, tab, info, deps) };
+  return { targetInfo: await targetSummary(tabId, tab, info) };
 }
 
 async function cdpGetWindowForTarget(

@@ -139,17 +139,24 @@ function paused(requestId, frameId, url, type = 'Script') {
   };
 }
 
-async function open(transport, initial, worldOrigin = () => 'https://ordinary.test') {
+async function open(
+  transport,
+  initial,
+  worldOrigin = () => 'https://ordinary.test',
+  tabUrl = () => ORDINARY
+) {
   const published = [];
   const continued = [];
+  const forwarded = [];
   let tree = initial;
   const events = bus();
-  const readTab = async () => ({ id: 1, url: ORDINARY, status: 'complete' });
+  const readTab = async () => ({ id: 1, url: tabUrl(), status: 'complete' });
   const readFrames = async () => [
     { frameId: 0, parentFrameId: -1, url: ORDINARY, errorOccurred: false },
   ];
   const send = async (method, params = {}) => {
-    if (method === 'Fetch.continueRequest' || method === 'Fetch.failRequest') {
+    forwarded.push(method);
+    if (['Fetch.continueRequest', 'Fetch.continueWithAuth', 'Fetch.failRequest'].includes(method)) {
       continued.push({ method, ...(params ?? {}) });
       return {};
     }
@@ -253,7 +260,7 @@ async function open(transport, initial, worldOrigin = () => 'https://ordinary.te
     close = () => connection.close();
   } else {
     const failedDocuments = new Bounded(200);
-    const shield = new TabShield(send, () => {}, failedDocuments, readTab, undefined, readFrames);
+    const shield = new TabShield(send, () => {}, failedDocuments, readTab, readFrames);
     await shield.install();
     command = async (method, params = {}) => {
       try {
@@ -264,7 +271,10 @@ async function open(transport, initial, worldOrigin = () => 'https://ordinary.te
     };
     emit = async (method, params) => {
       const delivered = await shield.onEvent(method, params);
-      for (const message of delivered ?? []) published.push(message);
+      for (const message of delivered ?? []) {
+        const params = shield.eventParams(message.method, message.params);
+        if (params) published.push({ ...message, params });
+      }
     };
     close = () => {};
   }
@@ -280,10 +290,357 @@ async function open(transport, initial, worldOrigin = () => 'https://ordinary.te
     hit,
     prepareChild,
     continued,
+    forwarded,
     setTree(next) {
       tree = next;
     },
   };
+}
+
+const ERROR_DOCUMENT = 'chrome-error://chromewebdata/';
+const recoverySubscription = {
+  patterns: [
+    { urlPattern: '*', requestStage: 'Request' },
+    { urlPattern: '*', requestStage: 'Response' },
+  ],
+  handleAuthRequests: true,
+};
+
+async function errorCommit(fixture, failedUrl, loaderId) {
+  const tree = rootOnly();
+  tree.frame = {
+    ...tree.frame,
+    url: ERROR_DOCUMENT,
+    securityOrigin: '://',
+    unreachableUrl: failedUrl,
+    loaderId,
+  };
+  fixture.setTree(tree);
+  await fixture.emit('Page.frameNavigated', { frame: tree.frame });
+}
+
+async function checkFetchVisibility(fixture, stage, failedUrl) {
+  const cases = [
+    ['other-protected', 'https://seven.sliccy.ai/doc'],
+    ['failed', failedUrl],
+    ['ordinary', SIBLING],
+  ];
+  for (const [name, url] of cases) {
+    for (const kind of ['request', 'response', 'auth', 'document']) {
+      const id = `${stage}-${name}-${kind}`;
+      const event = kind === 'auth' ? 'Fetch.authRequired' : 'Fetch.requestPaused';
+      const params = paused(id, 'root', url, kind === 'document' ? 'Document' : 'Script');
+      if (kind === 'auth')
+        params.authChallenge = {
+          source: 'Server',
+          origin: ORDINARY,
+          scheme: 'basic',
+          realm: 'test',
+        };
+      if (kind === 'response') params.responseStatusCode = 200;
+      const start = fixture.continued.length;
+      await fixture.emit(event, params);
+      const ordinary = name === 'ordinary';
+      assert.equal(
+        fixture.hit(event, (p) => p.requestId === id),
+        ordinary,
+        id
+      );
+      const actions = fixture.continued.slice(start).filter((p) => p.requestId === id);
+      const expected =
+        kind === 'auth'
+          ? { method: 'Fetch.continueWithAuth', authChallengeResponse: { response: 'Default' } }
+          : kind === 'document'
+            ? { method: 'Fetch.failRequest', errorReason: 'BlockedByClient' }
+            : { method: 'Fetch.continueRequest' };
+      assert.deepEqual(actions, ordinary ? [] : [{ ...expected, requestId: id }], id);
+    }
+  }
+}
+
+for (const transport of ['seven', 'six-bridge']) {
+  test(`${transport}: a pre-existing event subscription cannot publish sealed content and recovers on navigation`, async (t) => {
+    let live = ORDINARY;
+    const f = await open(transport, rootOnly(), undefined, () => live);
+    t.after(f.close);
+    assert.equal((await f.command('Log.enable')).error, undefined);
+    await f.emit('Log.entryAdded', { entry: { text: 'before' } });
+    assert.ok(f.hit('Log.entryAdded', (p) => p.entry.text === 'before'));
+    live = VAULT;
+    await errorCommit(f, live, 'sealed');
+    const before = f.forwarded.length;
+    for (const domain of [
+      'Page',
+      'Runtime',
+      'Network',
+      'DOM',
+      'CSS',
+      'Log',
+      'Performance',
+      'Audits',
+    ])
+      assert.deepEqual((await f.command(domain + '.enable')).result, {}, domain);
+    for (const domain of ['Network', 'DOM', 'CSS', 'Log', 'Performance', 'Audits'])
+      assert.ok(f.forwarded.slice(before).includes(domain + '.enable'), domain);
+    for (const method of [
+      'Runtime.bindingCalled',
+      'Audits.issueAdded',
+      'CSS.styleSheetAdded',
+      'Log.entryAdded',
+      'Accessibility.nodesUpdated',
+      'Debugger.scriptParsed',
+    ]) {
+      await f.emit(method, { marker: 'sealed' });
+      assert.equal(
+        f.hit(method, (p) => p.marker === 'sealed'),
+        false,
+        method
+      );
+    }
+    const afterSetup = f.forwarded.length;
+    const ordinary = rootOnly();
+    ordinary.frame.url = new URL('/blank?burst=recovery', ORDINARY).href;
+    const doc = sent('recovery-doc', ordinary.frame.id, ordinary.frame.url, 'Document');
+    doc.loaderId = ordinary.frame.loaderId;
+    doc.request.headers = { 'X-Sealed': 'sealed-marker' };
+    doc.initiator = { type: 'other', url: ORDINARY + 'sealed-marker' };
+    await f.emit('Network.requestWillBeSent', doc);
+    assert.ok(
+      f.hit(
+        'Network.requestWillBeSent',
+        (p) =>
+          p.requestId === doc.requestId &&
+          p.request.url === new URL(ORDINARY).origin &&
+          !JSON.stringify(p).includes('sealed-marker')
+      ),
+      'the navigation is observable, but only as origin-only metadata'
+    );
+    live = ordinary.frame.url;
+    f.setTree(ordinary);
+    await f.emit('Page.frameNavigated', { frame: ordinary.frame });
+    assert.ok(f.hit('Page.frameNavigated', (p) => p.frame.url === live));
+    for (const [method, params] of [
+      [
+        'Runtime.executionContextCreated',
+        context(15, ordinary.frame.id, ordinary.frame.securityOrigin),
+      ],
+      ['DOM.documentUpdated', {}],
+      [
+        'CSS.styleSheetAdded',
+        { header: { styleSheetId: 'after', frameId: ordinary.frame.id, sourceURL: live } },
+      ],
+      ['Log.entryAdded', { entry: { text: 'after' } }],
+      [
+        'Audits.issueAdded',
+        { issue: { code: 'ContentSecurityPolicyIssue', details: { url: live } } },
+      ],
+    ]) {
+      await f.emit(method, params);
+      assert.ok(
+        f.hit(method, (p) => JSON.stringify(p) === JSON.stringify(params)),
+        method
+      );
+    }
+    assert.match(
+      (await f.command('Network.getRequestPostData', { requestId: doc.requestId })).error ?? '',
+      /slicc: refused:/,
+      'projected request IDs grant no body access after recovery'
+    );
+    assert.ok(
+      !f.forwarded.slice(afterSetup).some((method) => method.endsWith('.enable')),
+      'the client did not re-enable a domain'
+    );
+  });
+
+  test(`${transport}: sealed error Fetch setup keeps protected pauses and auth private across reload`, async (t) => {
+    for (const failedUrl of [VAULT, 'https://[']) {
+      let live = ORDINARY;
+      const f = await open(transport, rootOnly(), undefined, () => live);
+      t.after(f.close);
+      live = failedUrl;
+      await errorCommit(f, failedUrl, 'failed-L1');
+      assert.match(
+        String((await f.command('Runtime.evaluate', { expression: '1' })).error),
+        /slicc: refused:/
+      );
+      assert.equal((await f.command('Fetch.enable', recoverySubscription)).error, undefined);
+      await checkFetchVisibility(f, 'before-reload', failedUrl);
+      assert.equal((await f.command('Page.reload')).error, undefined);
+      await errorCommit(f, failedUrl, 'failed-L2');
+      assert.match(String((await f.command('Page.captureScreenshot')).error), /slicc: refused:/);
+      await checkFetchVisibility(f, 'after-reload', failedUrl);
+    }
+  });
+
+  if (transport === 'six-bridge')
+    test('Six rebinds a reused numeric ID on a cross-process commit without a contexts-cleared event', async (t) => {
+      const f = await open(transport, rootOnly());
+      t.after(f.close);
+      await errorCommit(f, VAULT, 'sealed');
+      await f.emit('Runtime.executionContextCreated', {
+        context: {
+          id: 5,
+          uniqueId: 'old-extension',
+          origin: 'chrome-extension://fixture',
+          name: 'foreign',
+          auxData: { isDefault: false, frameId: 'root' },
+        },
+      });
+      const root = rootOnly();
+      f.setTree(root);
+      await f.emit('Page.frameNavigated', { frame: root.frame });
+      await f.emit('Runtime.executionContextCreated', {
+        context: {
+          id: 5,
+          uniqueId: 'root-context',
+          origin: 'https://ordinary.test',
+          name: '',
+          auxData: { isDefault: true, frameId: 'root' },
+        },
+      });
+      assert.ok(
+        f.hit('Runtime.executionContextCreated', (p) => p.context?.uniqueId === 'root-context')
+      );
+      await f.emit('Runtime.executionContextDestroyed', {
+        executionContextId: 5,
+        executionContextUniqueId: 'old-extension',
+      });
+      assert.equal(
+        f.hit(
+          'Runtime.executionContextDestroyed',
+          (p) => p.executionContextUniqueId === 'old-extension'
+        ),
+        false
+      );
+      const input = { expression: '6 * 7', contextId: 5, returnByValue: true };
+      assert.equal((await f.command('Runtime.evaluate', input)).result?.result?.value, 42);
+      const hidden = await f.command('Runtime.evaluate', {
+        expression: '1',
+        uniqueContextId: 'old-extension',
+      });
+      assert.match(hidden.error ?? '', /extension/);
+      assert.match((await f.command('Profiler.enable')).error ?? '', /extension/);
+    });
+
+  test(`${transport}: failed-read dialogs and requests disclose only metadata, including after recovery`, async (t) => {
+    const f = await open(transport, rootOnly(), () => {
+      throw new Error('origin unavailable');
+    });
+    t.after(f.close);
+    const tree = rootOnly();
+    tree.frame = {
+      ...tree.frame,
+      url: 'about:srcdoc',
+      securityOrigin: '',
+      loaderId: 'sealed-blank',
+    };
+    f.setTree(tree);
+    await f.emit('Page.frameNavigated', { frame: tree.frame });
+    const frameId = tree.frame.id;
+    const requestId = 'sealed-q';
+    const url = SIBLING + '/private';
+    for (const [method, params] of [
+      [
+        'Page.javascriptDialogOpening',
+        { frameId, type: 'prompt', url, message: 'private', defaultPrompt: 'private' },
+      ],
+      [
+        'Network.requestWillBeSent',
+        {
+          frameId,
+          requestId,
+          loaderId: tree.frame.loaderId,
+          request: { url, method: 'POST', postData: 'private', headers: { private: 'private' } },
+        },
+      ],
+      [
+        'Network.responseReceived',
+        {
+          frameId,
+          requestId,
+          response: {
+            url,
+            headers: { private: 'private' },
+            securityDetails: { subjectName: 'private' },
+          },
+        },
+      ],
+      [
+        'Network.responseReceivedExtraInfo',
+        {
+          requestId,
+          statusCode: 200,
+          headersText: 'private',
+          blockedCookies: [{ cookieLine: 'private' }],
+        },
+      ],
+      ['Network.loadingFinished', { requestId, timestamp: 1 }],
+    ]) {
+      await f.emit(method, params);
+      assert.ok(
+        f.hit(
+          method,
+          (p) =>
+            (p.requestId === requestId || p.frameId === frameId) &&
+            !JSON.stringify(p).includes('private')
+        ),
+        method
+      );
+    }
+    assert.deepEqual(
+      (await f.command('Page.handleJavaScriptDialog', { accept: false })).result,
+      {}
+    );
+    for (const recovered of [false, true]) {
+      if (recovered) {
+        const next = rootOnly();
+        f.setTree(next);
+        await f.emit('Page.frameNavigated', { frame: next.frame });
+      }
+      for (const method of [
+        'Network.getResponseBody',
+        'Network.getRequestPostData',
+        'Network.streamResourceContent',
+        'Audits.getEncodedResponse',
+      ]) {
+        const before = f.forwarded.length;
+        assert.match(
+          (await f.command(method, { requestId })).error ?? '',
+          /slicc: refused:/,
+          method
+        );
+        assert.ok(!f.forwarded.slice(before).includes(method));
+      }
+    }
+  });
+
+  test(`${transport}: a failed origin read or held sign-in does not gain Fetch setup`, async (t) => {
+    let live = ORDINARY;
+    const f = await open(
+      transport,
+      rootOnly(),
+      () => {
+        throw new Error('origin unavailable');
+      },
+      () => live
+    );
+    t.after(f.close);
+    live = 'about:blank';
+    const tree = rootOnly();
+    tree.frame = { ...tree.frame, url: live, securityOrigin: '', loaderId: 'blank-L1' };
+    f.setTree(tree);
+    await f.emit('Page.frameNavigated', { frame: tree.frame });
+    assert.match(
+      String((await f.command('Fetch.enable', recoverySubscription)).error),
+      /slicc: refused:/
+    );
+    live = VAULT + '?client_id=fixture';
+    await errorCommit(f, live, 'held-L2');
+    assert.match(
+      String((await f.command('Fetch.enable', recoverySubscription)).error),
+      /slicc: refused:/
+    );
+  });
 }
 
 async function showMid(fixture) {
@@ -328,7 +685,7 @@ for (const transport of ['seven', 'six-bridge']) {
     ['sandboxed srcdoc', SRCDOC, 'null', false],
     ['opaque data', 'data:text/plain,fixture', 'null', false],
     ['ordinary error', 'chrome-error://chromewebdata/', '://', false],
-    ['protected error', 'chrome-error://chromewebdata/', '://', true],
+    ['failed protected destination', 'chrome-error://chromewebdata/', '://', true],
   ]) {
     test(`${transport}: ${label} in a vault frame follows its own security origin`, async (t) => {
       const f = await open(transport, rootOnly());
@@ -342,7 +699,7 @@ for (const transport of ['seven', 'six-bridge']) {
       const tree = nested();
       const child = node('inner', url, 'mid');
       child.frame.securityOrigin = origin;
-      if (label === 'protected error') child.frame.unreachableUrl = VAULT;
+      if (label === 'failed protected destination') child.frame.unreachableUrl = VAULT;
       child.frame.name = 'iframe label';
       tree.childFrames[0].childFrames = [child];
       f.setTree(tree);
@@ -352,7 +709,7 @@ for (const transport of ['seven', 'six-bridge']) {
       await f.emit('Network.responseReceived', received('subresource', 'inner', SIBLING, 'Script'));
       await f.emit('Network.responseReceivedExtraInfo', extra('subresource'));
       assert.equal(
-        f.hit('Page.frameNavigated', (p) => p.frame?.name === 'iframe label'),
+        f.hit('Page.frameNavigated', (p) => p.frame?.id === 'inner'),
         !hidden
       );
       assert.equal(
@@ -387,7 +744,7 @@ for (const transport of ['seven', 'six-bridge']) {
       }
       for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
         const reply = await f.command(method);
-        if (label === 'protected error') {
+        if (label === 'failed protected destination') {
           assert.match(String(reply.error), /slicc: refused:/);
           continue;
         }

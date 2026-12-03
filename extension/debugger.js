@@ -1,12 +1,7 @@
 import { debuggerRescue } from './debugger-rescue.js';
+import { frameContentProtected, guard } from './guard.js';
 import { protectedRules } from './protected-rules.js';
-import {
-  frameIn,
-  inheritedDocument,
-  missingInheritedOrigin,
-  objectContext,
-  PROFILED,
-} from './shield.js';
+import { frameIn, inheritedDocument, objectContext, PROFILED } from './shield.js';
 
 const retainedLimit = 64 * 1024 * 1024;
 
@@ -112,31 +107,29 @@ export class DebuggerGate {
   }
 
   frameBlocked(frame) {
-    const c = this.connection;
-    return Boolean(
-      c.protectedOrigin(frame.url) ||
-        c.protectedOrigin(frame.securityOrigin) ||
-        c.failedUrlProtected(frame.unreachableUrl) ||
-        (frame.errorOccurred && c.failedUrlProtected(frame.url)) ||
-        frame.url?.startsWith('chrome-extension:') ||
-        frame.securityOrigin?.startsWith('chrome-extension:')
-    );
+    if (!frame.errorOccurred) return frameContentProtected(frame);
+    if (guard.url(frame.url ?? '')) return true;
+    if (this.connection.failedUrlProtected(frame.url)) return true;
+    return frameContentProtected({ ...frame, url: '', unreachableUrl: frame.unreachableUrl });
   }
 
   rememberFrame(tab, frame) {
     if (typeof frame.id !== 'string') return;
     tab.debuggerFrameBlocks ??= new Set();
     if (this.frameBlocked(frame)) tab.debuggerFrameBlocks.add(frame.id);
-    else if (!missingInheritedOrigin(frame)) tab.debuggerFrameBlocks.delete(frame.id);
+    else if (!tab.residual?.has(frame.id)) tab.debuggerFrameBlocks.delete(frame.id);
+    if (frame.loaderId) tab.placementPending.delete(frame.id);
+    else tab.placementPending.add(frame.id);
+  }
+
+  placementIds(tab) {
+    const ids = new Set(tab.placementPending);
+    for (const [id, hidden] of tab.frames) if (hidden) ids.add(id);
+    return [...ids].sort();
   }
 
   frameMarks(tab) {
-    return JSON.stringify(
-      [...tab.frames]
-        .filter(([, hidden]) => hidden)
-        .map(([id]) => id)
-        .sort()
-    );
+    return JSON.stringify(this.placementIds(tab));
   }
 
   childKey(tab) {
@@ -146,7 +139,6 @@ export class DebuggerGate {
   }
 
   knownChildren(tab) {
-    const c = this.connection;
     return [...tab.debuggerChildren].every((id) => {
       const info = tab.debuggerChildInfo?.get(id);
       return Boolean(
@@ -155,10 +147,10 @@ export class DebuggerGate {
           info.target &&
           info.generation === tab.documents.frames.get(tab.mainFrameId)?.loaderId &&
           info.revision === tab.debuggerRevision &&
-          !c.targetTypeProtected(info.type) &&
           typeof info.url === 'string' &&
           (!inheritedDocument(info) || info.verified === true) &&
-          !c.protectedOrigin(info.url)
+          !guard.targetClass({ url: info.url, type: info.type, contextOrigin: info.contextOrigin })
+            .protected
       );
     });
   }
@@ -166,7 +158,7 @@ export class DebuggerGate {
   childrenPlaced(tabId, frameEvents) {
     const tab = this.connection.tabState(tabId);
     if (!tab) return false;
-    if (!tab.debuggerChildren.size && ![...tab.frames.values()].some(Boolean)) return true;
+    if (!tab.debuggerChildren.size && !this.placementIds(tab).length) return true;
     const placed = this.placements.get(tabId);
     return Boolean(
       placed &&
@@ -182,12 +174,13 @@ export class DebuggerGate {
   async placeChildren(tabId) {
     const c = this.connection;
     const tab = c.tabState(tabId);
-    if (!tab.debuggerChildren.size && ![...tab.frames.values()].some(Boolean)) return;
+    if (!tab.debuggerChildren.size && !this.placementIds(tab).length) return;
     if (!this.knownChildren(tab)) refused();
     const revision = tab.debuggerRevision;
     const marks = this.frameMarks(tab);
     const children = this.childKey(tab);
     const list = await bounded(c.frames(tabId));
+    const placedIds = new Set([...list.localFrames, ...list.remoteOwners.map((o) => o.frameId)]);
     if (
       c.tabState(tabId) !== tab ||
       tab.debuggerRevision !== revision ||
@@ -197,7 +190,7 @@ export class DebuggerGate {
       list.rootFrameId !== tab.mainFrameId ||
       list.rootLoaderId !== tab.documents.frames.get(tab.mainFrameId)?.loaderId ||
       list.remoteOwners.length >= list.frames.length ||
-      [...tab.frames.values()].filter(Boolean).length >= list.frames.length ||
+      this.placementIds(tab).some((id) => !placedIds.has(id)) ||
       [...tab.debuggerChildren].filter((id) => tab.debuggerChildInfo.get(id)?.type === 'iframe')
         .length >= list.frames.length ||
       list.frames.some((frame) => this.frameBlocked(frame)) ||
@@ -331,7 +324,8 @@ export class DebuggerGate {
     while (pending.length) {
       const node = pending.pop();
       const frame = node?.frame;
-      if (!frame || this.frameBlocked(frame) || missingInheritedOrigin(frame)) refused();
+      if (!frame || this.frameBlocked(frame) || tab.residual?.has(frame.id)) refused();
+      if (!tab.frames.has(frame.id) && inheritedDocument(frame) && !frame.securityOrigin) refused();
       if (node.childFrames !== undefined && !Array.isArray(node.childFrames)) refused();
       pending.push(...(node.childFrames ?? []));
     }
@@ -918,8 +912,8 @@ export class DebuggerGate {
     }
     if (
       state.suspension ||
-      ([...tab.frames.values()].some(Boolean) && !this.childrenPlaced(tabId)) ||
-      !this.knownChildren(tab)
+      !this.knownChildren(tab) ||
+      (this.placementIds(tab).length > 0 && !this.childrenPlaced(tabId))
     )
       this.suspend(tabId, state);
     if (holding && this.current(tabId, state)) {

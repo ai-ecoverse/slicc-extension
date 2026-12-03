@@ -19,6 +19,17 @@ async function bundle(entry, out, format) {
     define: { __SLICC_EXT_DEV__: 'false', __DEV__: 'false', global: 'globalThis' },
     legalComments: 'none',
     treeShaking: true,
+    plugins: [
+      {
+        name: 'packaged-guard',
+        setup(build) {
+          build.onResolve({ filter: /^\.\.\/\.\.\/extension\/guard\.js$/ }, () => ({
+            path: './guard.js',
+            external: true,
+          }));
+        },
+      },
+    ],
   });
   const squeezed = await esbuild.transform(built.outputFiles[0].text, {
     loader: 'js',

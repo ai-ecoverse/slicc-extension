@@ -1,73 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isDeepStrictEqual } from 'node:util';
 import table from '@ai-ecoverse/slicc-browsers/protected.json' with { type: 'json' };
 import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
-import { PROFILED, strictGuard } from '../../extension/shield.js';
 
-const REFUSED = "slicc: refused: target is on seven's origin";
+const REFUSED = protectedRules.refusal;
 const VAULT = 'https://vault.sliccy.ai';
 const BLANK = 'about:blank';
 const ORDINARY = 'https://ordinary.test';
-const FIELDS = new Set([
-  'url',
-  'type',
-  'protected',
-  'documentURL',
-  'unreachableURL',
-  'navigating',
-  'previous',
-  'opener',
-  'contextOrigin',
-]);
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const rows = table.targets;
-const UNMAPPED = [
-  {
-    row: {
-      url: 'https://seven.sliccy.ai/path?secret=query#fragment',
-      documentURL: 'chrome-error://chromewebdata/',
-      unreachableURL: 'https://seven.sliccy.ai/path?secret=query#fragment',
-      protected: false,
-    },
-    reason:
-      'an error page is judged by the frame tree from its documentURL and unreachableURL, not by the target call',
-  },
-  {
-    row: {
-      url: 'https://main--seven.sliccy.ai/path?secret=query#fragment',
-      documentURL: 'chrome-error://chromewebdata/',
-      unreachableURL: 'https://main--seven.sliccy.ai/path?secret=query#fragment',
-      protected: false,
-    },
-    reason:
-      'an error page is judged by the frame tree from its documentURL and unreachableURL, not by the target call',
-  },
-  {
-    row: {
-      url: 'https://get.sliccy.ai/path?secret=query#fragment',
-      documentURL: 'chrome-error://chromewebdata/',
-      unreachableURL: 'https://get.sliccy.ai/path?secret=query#fragment',
-      previous: true,
-      protected: true,
-    },
-    reason:
-      'an error page the guard itself blocked is judged by the frame tree from its documentURL, unreachableURL and the blocked record, not by the target call',
-  },
-  {
-    row: { url: 'http://127.0.0.1:5710/index.html', protected: true },
-    reason: "the row needs the file's extra origins, which production does not configure",
-  },
-];
-
 const bundled = await build({
   stdin: {
     contents:
-      "export { TabShield, Bounded, urlProtected } from './six/extension/cdp-shield.ts';\n" +
-      "export { isProtectedTab, isProtectedTarget } from './six/extension/protected-origins.ts';\n",
+      "export { TabShield, Bounded } from './six/extension/cdp-shield.ts';\n" +
+      "export { isProtectedTab } from './six/extension/protected-origins.ts';\n",
     resolveDir: process.cwd(),
     loader: 'ts',
   },
@@ -76,73 +23,9 @@ const bundled = await build({
   format: 'esm',
   platform: 'node',
 });
-const { TabShield, Bounded, isProtectedTab, isProtectedTarget, urlProtected } = await import(
+const { TabShield, Bounded, isProtectedTab } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
 );
-
-const FRAME_TREE_FIELDS = ['documentURL', 'unreachableURL', 'navigating'];
-const FRAME_TREE = `the target call judges the url alone; ${FRAME_TREE_FIELDS.join(', ')} are judged by the frame tree's error-page handling of the root frame`;
-const FRAME_TREE_ROWS = [
-  {
-    url: 'https://seven.sliccy.ai/path?secret=query#fragment',
-    documentURL: 'chrome-error://chromewebdata/',
-    unreachableURL: 'https://seven.sliccy.ai/other',
-    protected: true,
-  },
-  {
-    url: 'https://seven.sliccy.ai/path?secret=query#fragment',
-    documentURL: 'chrome-error://chromewebdata/',
-    unreachableURL: 'https://seven.sliccy.ai/path?secret=query#fragment',
-    navigating: true,
-    protected: true,
-  },
-  {
-    url: 'https://seven.sliccy.ai/path?secret=query#fragment',
-    documentURL: 'chrome-error://chromewebdata/',
-    protected: true,
-  },
-  {
-    url: 'https://seven.sliccy.ai/path?secret=query#fragment',
-    documentURL: 'chrome-error://chromewebdata/',
-    unreachableURL: 'https://seven.sliccy.ai/path?secret=query#fragment',
-    previous: true,
-    protected: true,
-  },
-  {
-    url: 'https://seven.sliccy.ai/path?secret=query#fragment',
-    documentURL: 'https://seven.sliccy.ai/path?secret=query#fragment',
-    protected: true,
-  },
-  {
-    url: 'https://get.sliccy.ai/path?secret=query#fragment',
-    documentURL: 'chrome-error://chromewebdata/',
-    unreachableURL: 'https://get.sliccy.ai/path?secret=query#fragment',
-    protected: false,
-  },
-  {
-    url: 'https://get.sliccy.ai/path?secret=query#fragment',
-    documentURL: 'chrome-error://chromewebdata/',
-    unreachableURL: 'https://get.sliccy.ai/path?secret=query#fragment',
-    navigating: true,
-    protected: false,
-  },
-  {
-    url: 'https://main--seven.sliccy.ai/path?secret=query#fragment',
-    documentURL: 'chrome-error://chromewebdata/',
-    unreachableURL: 'https://main--seven.sliccy.ai/path?secret=query#fragment',
-    navigating: true,
-    protected: true,
-  },
-  {
-    url: 'https://sliccy.ai/path?secret=query#fragment',
-    documentURL: 'chrome-error://chromewebdata/',
-    unreachableURL: 'https://sliccy.ai/other',
-    protected: false,
-  },
-].map((row) => ({ row, reason: FRAME_TREE }));
-const OPAQUE = new Set(['', 'null', '://', 'about://']);
-
-const guard = strictGuard(protectedOrigins(protectedRules), protectedRules);
 
 function bus() {
   const listeners = new Set();
@@ -210,7 +93,7 @@ function outcome(method, reply) {
   return SHAPES[method](reply.result) ? 'ANSWERED' : `UNEXPECTED ${JSON.stringify(reply.result)}`;
 }
 
-async function open(transport, { url = BLANK, child, opener, reported, worldFails } = {}) {
+async function open(transport, { url = BLANK, child, opener, reported, worldFails, history } = {}) {
   const published = [];
   let blocked = false;
   const events = bus();
@@ -231,7 +114,11 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
       return { frameTree };
     }
     if (method === 'Page.getNavigationHistory') {
-      return { currentIndex: 0, entries: [{ id: 1, url, userTypedURL: url, title: '' }] };
+      const current = (await history?.()) ?? url;
+      return {
+        currentIndex: 0,
+        entries: [{ id: 1, url: current, userTypedURL: current, title: '' }],
+      };
     }
     if (method === 'Page.createIsolatedWorld') {
       if (worldFails) throw new Error('frame origin unavailable');
@@ -312,10 +199,16 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
     };
     await command('Page.enable');
     await command('Runtime.enable');
-    await emit('Page.frameNavigated', { frame: frame('root', url) });
+    await emit('Page.frameNavigated', {
+      frame: {
+        ...frame('root', url),
+        ...(reported === undefined ? {} : { securityOrigin: reported }),
+      },
+    });
     if (child)
       await emit('Page.frameNavigated', { frame: frame('child', child, 'root', ORDINARY) });
     return {
+      tab: tabs.get(1),
       command,
       emit,
       published,
@@ -324,7 +217,7 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
       close: () => connection.close(),
     };
   }
-  if (await isProtectedTab(tabs.get(1), async (tabId) => tabs.get(tabId))) {
+  if (isProtectedTab(tabs.get(1))) {
     return { refused: REFUSED };
   }
   const shield = new TabShield(
@@ -334,7 +227,6 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
     },
     new Bounded(200),
     readTab,
-    async (tabId) => tabs.get(tabId),
     readFrames
   );
   try {
@@ -351,13 +243,22 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
   };
   const emit = async (method, params) => {
     const delivered = await shield.onEvent(method, params);
-    for (const message of delivered ?? []) published.push(message);
+    for (const message of delivered ?? []) {
+      const params = shield.eventParams(message.method, message.params ?? {});
+      if (params) published.push({ ...message, params });
+    }
   };
   await command('Page.enable');
   await command('Runtime.enable');
-  await emit('Page.frameNavigated', { frame: frame('root', url) });
+  await emit('Page.frameNavigated', {
+    frame: {
+      ...frame('root', url),
+      ...(reported === undefined ? {} : { securityOrigin: reported }),
+    },
+  });
   if (child) await emit('Page.frameNavigated', { frame: frame('child', child, 'root', ORDINARY) });
   return {
+    tab: tabs.get(1),
     command,
     emit,
     published,
@@ -365,6 +266,91 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
     cut: () => blocked,
     close: () => {},
   };
+}
+
+for (const transport of ['seven', 'six-bridge']) {
+  test(`${transport}: ordinary load events survive concurrent stock subscription setup`, async (t) => {
+    const entered = Promise.withResolvers(),
+      ready = Promise.withResolvers();
+    let hold = false;
+    const f = await open(transport, {
+      url: ORDINARY,
+      history: () => {
+        if (hold) {
+          entered.resolve();
+          return ready.promise;
+        }
+      },
+    });
+    t.after(f.close);
+    f.tab.status = 'loading';
+    hold = true;
+    const enables = Promise.all(['Network.enable', 'Log.enable'].map((m) => f.command(m)));
+    await entered.promise;
+    const from = f.published.length;
+    const names = [
+      'Network.requestWillBeSent',
+      'Runtime.executionContextCreated',
+      'Log.entryAdded',
+    ];
+    const notifications = Promise.all([
+      f.emit(names[0], {
+        frameId: 'root',
+        loaderId: 'root-loader',
+        requestId: 'ordinary',
+        type: 'XHR',
+        request: { url: ORDINARY + '/asset' },
+      }),
+      f.emit(names[1], context(77, 'root', ORDINARY)),
+      f.emit(names[2], { entry: { text: 'ordinary-log' } }),
+    ]);
+    assert.ok(!f.published.slice(from).some((m) => names.includes(m.method)));
+    ready.resolve();
+    assert.deepEqual(await enables, [{ result: {} }, { result: {} }]);
+    await notifications;
+    assert.deepEqual(
+      f.published
+        .slice(from)
+        .filter((m) => names.includes(m.method))
+        .map((m) => m.method),
+      names
+    );
+  });
+}
+
+for (const transport of ['seven', 'six-bridge']) {
+  test(`${transport}: a history-only lock projects dialogs and refuses main-world or immediate preloads`, async (t) => {
+    let history = ORDINARY;
+    const f = await open(transport, { url: ORDINARY, history: () => history });
+    t.after(f.close);
+    history = VAULT;
+    f.tab.status = 'loading';
+    assert.deepEqual(await f.command('Page.enable'), { result: {} });
+    for (const method of ['Page.javascriptDialogOpening', 'Page.javascriptDialogClosed']) {
+      const params = {
+        frameId: 'root',
+        url: ORDINARY + '/private',
+        type: 'prompt',
+        result: true,
+        message: 'private',
+        defaultPrompt: 'private',
+        userInput: 'private',
+      };
+      await f.emit(method, params);
+      const shown = f.published.findLast((e) => e.method === method);
+      assert.ok(shown, method);
+      assert.doesNotMatch(JSON.stringify(shown.params), /private/);
+    }
+    for (const params of [
+      { source: '' },
+      { source: '', worldName: 'utility', runImmediately: true },
+      { source: '', worldName: 'utility', includeCommandLineAPI: true },
+    ])
+      assert.match(
+        (await f.command('Page.addScriptToEvaluateOnNewDocument', params)).error,
+        /slicc: refused:/
+      );
+  });
 }
 
 async function probe(fixture, id, frameId) {
@@ -402,28 +388,6 @@ async function childContext(transport, origin) {
   return probe(fixture, 6, 'child');
 }
 
-const sevenTarget = (row) =>
-  guard.target({ url: row.url, opener: row.opener, previous: row.previous ?? false }) ||
-  (typeof row.type === 'string' &&
-    guard.target({ url: BLANK, opener: 'unprotected', type: row.type }));
-
-const sixTarget = (row) => isProtectedTarget(row.url, row.previous ?? false, row.opener, row.type);
-
-const targets = { seven: sevenTarget, 'six-bridge': sixTarget };
-
-const earlier = {
-  seven: (origin) => (OPAQUE.has(origin) ? false : guard.url(origin)),
-  'six-bridge': (origin) => urlProtected(origin),
-};
-
-function expectedContext(transport, origin) {
-  if (OPAQUE.has(origin)) return false;
-  if (origin.toLowerCase().startsWith('about:')) return true;
-  return earlier[transport](origin);
-}
-
-const listed = (list, row) => list.some(({ row: named }) => same(named, row));
-
 const ADMITTED = {
   cut: false,
   delivered: true,
@@ -440,64 +404,19 @@ const CUT = {
   scoped: REFUSED,
   profiled: REFUSED,
 };
-const HIDDEN = {
-  cut: false,
-  delivered: false,
-  replayed: false,
-  tree: 'ANSWERED',
-  scoped: 'ANSWERED',
-  profiled: PROFILED,
-};
-const CHILD_KEPT = { seven: { ...HIDDEN, scoped: REFUSED }, 'six-bridge': CUT };
-const ABSENT = {
-  seven: { [BLANK]: ADMITTED, 'about://': HIDDEN },
-  'six-bridge': { [BLANK]: CUT, 'about://': HIDDEN },
-};
-
-test('every target row of the pinned descriptor has only known fields, and every row the target call does not exercise fully is named', () => {
-  assert.equal(rows.length, 137);
-  for (const row of rows) {
-    for (const key of Object.keys(row)) assert.ok(FIELDS.has(key), `unknown field ${key}`);
-    if (FRAME_TREE_FIELDS.some((key) => key in row)) {
-      assert.ok(listed(UNMAPPED, row) || listed(FRAME_TREE_ROWS, row), JSON.stringify(row));
-    }
-  }
-  for (const { row, reason } of [...UNMAPPED, ...FRAME_TREE_ROWS]) {
-    assert.ok(reason.length > 0);
-    assert.ok(
-      table.targets.some((entry) => same(entry, row)),
-      JSON.stringify(row)
-    );
-  }
+test('every target and frame row classifies its own facts, including extra origins', () => {
+  const match = protectedOrigins(protectedRules, table.origins);
+  for (const row of table.targets)
+    assert.equal(match.targetClass(row).protected, row.protected, JSON.stringify(row));
+  for (const row of table.frames)
+    assert.equal(match.frameClass(row).protected, row.protected, JSON.stringify(row));
 });
 
 for (const transport of ['seven', 'six-bridge']) {
-  test(`${transport}: a default context's reported origin follows the shared descriptor rule, with every target row of the pinned descriptor`, async () => {
-    const wrong = [];
-    const contexts = [];
-    for (const row of rows) {
-      if (listed(UNMAPPED, row)) continue;
-      const target = targets[transport](row);
-      let verdict = target;
-      if (row.contextOrigin !== undefined) {
-        const judged = await mainContext(transport, row.contextOrigin, {
-          url: target ? BLANK : row.url,
-        });
-        const expected = expectedContext(transport, row.contextOrigin);
-        const want = expected ? CUT : { ...judged, cut: false, tree: 'ANSWERED' };
-        if (!isDeepStrictEqual(judged, want)) contexts.push(JSON.stringify(row));
-        verdict = verdict || judged.cut;
-      }
-      if (verdict !== row.protected) wrong.push(JSON.stringify(row));
-    }
-    assert.deepEqual(contexts, []);
-    assert.deepEqual(wrong, []);
-  });
-
   test(`${transport}: the reported origin survives a failed world read; a protected child default context still overrides an ordinary frame`, async () => {
     for (const [url, reported, refused] of [
       [BLANK, VAULT, true],
-      [BLANK, '', true],
+      [BLANK, '', false],
       [BLANK, 'null', false],
       [BLANK, ORDINARY, false],
       [ORDINARY, '', false],
@@ -508,6 +427,10 @@ for (const transport of ['seven', 'six-bridge']) {
         refused ? REFUSED : undefined,
         JSON.stringify({ url, reported })
       );
+      if (url === BLANK && reported === '') {
+        const probe = await fixture.command('Runtime.evaluate', { expression: '1' });
+        assert.equal(probe.error, REFUSED);
+      }
       fixture.close?.();
     }
     const child = await childContext(transport, VAULT);
@@ -516,50 +439,19 @@ for (const transport of ['seven', 'six-bridge']) {
     assert.equal(child.scoped, REFUSED);
   });
 
-  test(`${transport}: a main frame's default context reporting about:blank matches the descriptor verdict for its spelling`, async () => {
+  test(`${transport}: unresolved and opaque origins do not cut the session; protected own origin does`, async () => {
     assert.deepEqual(await mainContext(transport, VAULT), CUT);
-    assert.deepEqual(await mainContext(transport, BLANK), CUT);
-  });
-
-  test(`${transport}: a main frame's default context reporting about:// matches the descriptor verdict for its spelling`, async () => {
-    assert.deepEqual(await mainContext(transport, '://'), ADMITTED);
-    assert.deepEqual(await mainContext(transport, 'about://'), { ...ADMITTED, delivered: false });
-  });
-
-  test(`${transport}: a child frame's default context reporting about:blank matches the descriptor verdict for its spelling`, async () => {
-    assert.deepEqual(await childContext(transport, VAULT), CHILD_KEPT[transport]);
-    assert.deepEqual(await childContext(transport, BLANK), CHILD_KEPT[transport]);
-  });
-
-  test(`${transport}: a child frame's default context reporting about:// matches the descriptor verdict for its spelling`, async () => {
-    assert.deepEqual(await childContext(transport, '://'), ADMITTED);
-    assert.deepEqual(await childContext(transport, 'about://'), {
-      ...ADMITTED,
-      delivered: false,
-    });
-  });
-
-  test(`${transport}: a default context reporting an empty, null, opaque or ordinary origin is handled as before, and the opener rule is unchanged`, async () => {
-    for (const origin of ['', 'null', '://', 'https://example.test']) {
-      assert.deepEqual(await mainContext(transport, origin), ADMITTED, origin);
+    for (const origin of ['', BLANK, 'null', '://', 'about://', ORDINARY]) {
+      const main = await mainContext(transport, origin);
+      assert.equal(main.cut, false, origin);
+      assert.equal(main.tree, ADMITTED.tree, origin);
+      const child = await childContext(transport, origin);
+      assert.equal(child.cut, false, origin);
+      assert.equal(child.tree, ADMITTED.tree, origin);
     }
-    const opened = await open(transport, { opener: 'https://vault.sliccy.ai/' });
-    assert.equal(opened.refused, REFUSED);
-    const plain = await open(transport, { opener: 'https://ordinary.test/' });
-    assert.equal(plain.refused, undefined);
-    await plain.emit('Runtime.executionContextCreated', context(5, 'root', 'https://example.test'));
-    assert.deepEqual(await probe(plain, 5, 'root'), ADMITTED);
-  });
-}
-
-for (const transport of ['seven', 'six-bridge']) {
-  test(`${transport}: a main frame context without an isDefault flag is judged as it is today`, async () => {
-    for (const origin of [BLANK, 'about://']) {
-      assert.deepEqual(
-        await mainContext(transport, origin, { flag: 'absent' }),
-        ABSENT[transport][origin],
-        origin
-      );
-    }
+    const opened = await open(transport, { opener: VAULT });
+    assert.equal(opened.refused, undefined);
+    await opened.emit('Runtime.executionContextCreated', context(5, 'root', ORDINARY));
+    assert.deepEqual(await probe(opened, 5, 'root'), ADMITTED);
   });
 }

@@ -1,12 +1,8 @@
 (() => {
-  const _six = ['www.sliccy.ai'];
-  const _seven = globalThis.__sliccSeven;
+  const seven = globalThis.__sliccSeven;
   delete globalThis.__sliccSeven;
-  const _exL = _seven.excludedLabels;
-  const _exP = _seven.excludedLabelPrefixes;
+  if (seven?.allowed !== true) return;
   const h = location.hostname;
-  const l = new RegExp(_seven.originHostPattern).exec(h)?.[1];
-  if (!l || (!_six.includes(h) && (_exL.includes(l) || _exP.some((p) => l.startsWith(p))))) return;
   const expected = `https://${h}`;
   if (location.origin !== expected || globalThis.origin !== expected) return;
 
@@ -170,7 +166,7 @@
 
   Object.defineProperty(globalThis, 'sliccExtension', {
     value: Object.freeze({
-      version: _seven.version,
+      version: seven.version,
       fetch: relayFetch,
       signIn,
       frames,

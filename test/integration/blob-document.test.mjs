@@ -7,13 +7,12 @@ import { protectedRules } from '../../extension/protected-rules.js';
 import {
   blobChildUrlProtected,
   inheritsParentDocument,
-  strictGuard,
   urlProtected,
 } from '../../extension/shield.js';
 import { backend } from './fixtures/cdp-675-extension-backend.mjs';
 
 const event = () => ({ addListener() {}, removeListener() {} });
-const guard = strictGuard(protectedOrigins(protectedRules), protectedRules);
+const guard = protectedOrigins(protectedRules);
 const anyProtected = (text, options) => urlProtected(guard, text, options);
 const bundled = await build({
   entryPoints: ['six/extension/cdp-shield.ts'],
@@ -191,7 +190,6 @@ async function fixture(transport, url) {
     () => {},
     new Bounded(200),
     readTab,
-    undefined,
     async () => state.frames()
   );
   return {

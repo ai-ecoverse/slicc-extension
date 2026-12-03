@@ -465,12 +465,12 @@ test('the tab-level target read is refused like Chrome and the child-session rea
   assert.ok(reads.every((entry) => entry.source.sessionId && !entry.params.targetId));
 });
 
-test('a chrome-error child is stamped with the unreachable url the verdict used', async (t) => {
+test('a chrome-error child is stamped with its own error document url', async (t) => {
   const { fixture, tab, live } = await fixtureFor(t);
   live.set('ERROR_TARGET', { targetId: 'ERROR_TARGET', type: 'iframe', url: SIBLING });
   await forcingOrder(fixture, tab, SIBLING);
   assert.equal(canary(tab).revision, tab.debuggerRevision);
-  assert.equal(canary(tab).url, CANARY);
+  assert.equal(canary(tab).url, ERROR);
 });
 
 test('a target read naming another target is rejected', async (t) => {
@@ -575,7 +575,7 @@ test('tree-only: a bound ordinary chrome-error root is stamped', async (t) => {
   trees.get('sibling-session').frame.parentId = 'root';
   await forcingOrder(fixture, tab);
   assert.equal(canary(tab).revision, tab.debuggerRevision);
-  assert.equal(canary(tab).url, CANARY);
+  assert.equal(canary(tab).url, ERROR);
   assert.equal(canary(tab).type, 'iframe');
   assert.equal(tab.debuggerChildInfo.get('sibling-session').url, SIBLING);
   assert.equal((await privateFrames(fixture)).error, undefined);
@@ -637,7 +637,7 @@ test('tree-only: a chrome-error root with a sign-in callback unreachable url sta
   await stale(fixture, tab);
 });
 
-test('tree-only: a chrome-error root with a protected unreachable url stays stale', async (t) => {
+test('tree-only: a chrome-error child with a protected failed URL cannot authorize debugger placement', async (t) => {
   const { fixture, tab, trees, failInfo } = await fixtureFor(t);
   failInfo();
   trees.set('error-session', errorTree(VAULT));

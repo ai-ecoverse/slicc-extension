@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
-import { redactProtected, strictGuard, urlProtected } from '../../extension/shield.js';
+import { redactProtected, urlProtected } from '../../extension/shield.js';
 
 const ERROR_PAGE = 'chrome-error://chromewebdata/';
 const failed = 'https://vault.sliccy.ai/controller/FAKEATTACH?q=FAKEATTACH';
@@ -24,16 +24,25 @@ const event = () => {
 };
 
 globalThis.chrome = {
-  webNavigation: { getAllFrames: async () => [] },
+  webNavigation: {
+    getAllFrames: async () => [],
+    onBeforeNavigate: event(),
+    onErrorOccurred: event(),
+    onCommitted: event(),
+  },
   storage: { session: { get: async () => ({}), set: async () => {} } },
   runtime: { id: 'fx' },
 };
 
-const guard = strictGuard(protectedOrigins(protectedRules), protectedRules);
+const guard = protectedOrigins(protectedRules);
 const anyProtected = (text, options) => urlProtected(guard, text, options);
 
 const bundled = await build({
-  entryPoints: ['six/extension/bridge-sw.ts'],
+  stdin: {
+    contents:
+      "export * from './six/extension/bridge-sw.ts'; export {errorDocuments} from './extension/guard.js';",
+    resolveDir: process.cwd(),
+  },
   bundle: true,
   write: false,
   format: 'esm',
@@ -60,12 +69,19 @@ function errorTree(unreachable, opts = {}) {
     id: opts.frameId ?? 'ROOT',
     loaderId: opts.loaderId ?? 'L1',
     url: ERROR_PAGE,
-    securityOrigin: '://',
+    securityOrigin: opts.securityOrigin ?? '://',
     mimeType: 'text/html',
   };
   if (opts.name !== undefined) frame.name = opts.name;
   if (unreachable !== undefined) frame.unreachableUrl = unreachable;
   return { frameTree: { frame } };
+}
+
+function nativeFailureEvents(navigation, url, live) {
+  const root = { tabId: 1, frameId: 0, url, documentId: 'D' };
+  navigation.onBeforeNavigate.fire({ ...root, url: ordinary });
+  if (live) navigation.onCommitted.fire(root);
+  navigation.onErrorOccurred.fire({ ...root, processId: live ? 29 : -1 });
 }
 
 function nativeRoot(opts) {
@@ -107,12 +123,16 @@ async function sevenAttach(reads, opts = {}) {
       getAllFrames: async () => nativeRoot(opts),
       getFrame: async () => nativeRoot(opts)[0] ?? null,
       onCreatedNavigationTarget: event(),
+      onBeforeNavigate: event(),
+      onErrorOccurred: event(),
       onCommitted: event(),
     },
     debugger: {
       onEvent: event(),
       onDetach: event(),
-      attach: async () => {},
+      attach: async () => {
+        if (opts.nativeCommit) forwarded.push('debugger.attach');
+      },
       detach: async () => {
         detached.push(1);
       },
@@ -159,9 +179,28 @@ async function sevenAttach(reads, opts = {}) {
     'fx',
     api
   );
+  if (opts.nativeCommit || opts.liveFailure)
+    nativeFailureEvents(api.webNavigation, opts.navUrl ?? failed, opts.liveFailure);
+  if (opts.liveFailure) {
+    api.debugger.attach = async () => {
+      forwarded.push('debugger.attach');
+    };
+    api.tabs.remove = async () => {
+      forwarded.push('tabs.remove');
+    };
+    api.tabs.update = async () => {
+      forwarded.push('tabs.update');
+    };
+  }
   if (opts.failedRecord) {
     const recorded = opts.failedRecordUrl ?? failed;
     conn.state.failed.set(1, recorded.split('#')[0]);
+  }
+  if (opts.liveFailure) {
+    for (const method of ['Target.activateTarget', 'Target.closeTarget'])
+      await assert.rejects(conn.dispatch({ method, params: { targetId: '1' } }), {
+        message: refusal,
+      });
   }
   let attach;
   try {
@@ -204,7 +243,10 @@ async function sevenAttach(reads, opts = {}) {
 
 async function sixAttach(reads, opts = {}) {
   const previous = chrome.webNavigation.getAllFrames;
+  const previousFrame = chrome.webNavigation.getFrame;
   chrome.webNavigation.getAllFrames = async () => nativeRoot(opts);
+  chrome.webNavigation.getFrame = async ({ frameId }) =>
+    nativeRoot(opts).find((row) => row.frameId === frameId) ?? null;
   six.__clearTabShieldsForTest();
   six.__clearWelcomedLeaderPortsForTest();
   let n = 0;
@@ -284,6 +326,30 @@ async function sixAttach(reads, opts = {}) {
       return {};
     },
   });
+  if (opts.nativeCommit || opts.liveFailure) {
+    six.errorDocuments(chrome);
+    nativeFailureEvents(chrome.webNavigation, opts.navUrl ?? failed, opts.liveFailure);
+    deps.attachDebugger = async () => {
+      forwarded.push('debugger.attach');
+      return true;
+    };
+  }
+  if (opts.liveFailure) {
+    deps.attachDebugger = async () => {
+      forwarded.push('debugger.attach');
+      return true;
+    };
+    deps.removeTab = async () => {
+      forwarded.push('tabs.remove');
+    };
+    deps.activateTab = async () => {
+      forwarded.push('tabs.update');
+    };
+    deps.getWindow = async () => {
+      forwarded.push('windows.get');
+      return {};
+    };
+  }
   if (opts.failedRecord) six.__noteFailedForTest(1, opts.failedRecordUrl ?? failed);
   await six.handleBridgePortConnect(port, deps);
   const send = async (raw) => {
@@ -308,6 +374,16 @@ async function sixAttach(reads, opts = {}) {
       params,
       ...(sessionId ? { sessionId } : {}),
     });
+  if (opts.liveFailure) {
+    for (const method of [
+      'Browser.getWindowForTarget',
+      'Target.closeTarget',
+      'Target.activateTarget',
+    ]) {
+      const out = await cdp(method, { targetId: '1' });
+      assert.ok(out.error, method);
+    }
+  }
   const a = await cdp('Target.attachToTarget', { targetId: '1', flatten: true });
   const attach = a.error
     ? { error: typeof a.error === 'string' ? a.error : (a.error.message ?? String(a.error)) }
@@ -331,8 +407,10 @@ async function sixAttach(reads, opts = {}) {
     out.ghost = ghost.error?.message ?? ghost.error ?? ghost;
   }
   for (const f of listeners.disc) f();
+  if (opts.nativeCommit) chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0 });
   six.__clearTabShieldsForTest();
   chrome.webNavigation.getAllFrames = previous;
+  chrome.webNavigation.getFrame = previousFrame;
   return out;
 }
 
@@ -357,42 +435,65 @@ function assertAttached(out, title) {
 for (const transport of ['seven', 'six-bridge']) {
   const run = transport === 'seven' ? sevenAttach : sixAttach;
 
-  test(`${transport}: lagging ordinary url with protected error root is refused`, async () => {
-    const out = await run(() => ({ url: ordinary, title: 'start', status: 'loading' }));
-    assertRefused(out);
-    if (transport === 'seven') {
-      assert.deepEqual(out.sessions, []);
-      assert.deepEqual(out.tabs, []);
-      assert.deepEqual(out.owned, []);
+  test(`${transport}: a detached native error commit on a redirect is attachable without probing an unattached target`, async () => {
+    const out = await run(() => ({ url: failed, status: 'complete' }), { nativeCommit: true });
+    assertAttached(out);
+    assert.equal(out.forwarded[0], 'debugger.attach');
+  });
+
+  test(`${transport}: a failed load on a live protected document never attaches, activates or closes the tab`, async () => {
+    for (const url of [failed, 'https://seven.sliccy.ai/live']) {
+      const out = await run(() => ({ url, status: 'complete', windowId: 32 }), {
+        liveFailure: true,
+        failedRecord: true,
+        failedRecordUrl: url,
+        navUrl: url,
+        tree: {
+          frameTree: {
+            frame: { id: 'ROOT', loaderId: 'live', url, securityOrigin: new URL(url).origin },
+          },
+        },
+      });
+      assert.match(out.attach.error, refusal);
+      assert.deepEqual(out.announced, []);
+      assert.ok(
+        out.forwarded.every((method) => method === 'Page.getFrameTree'),
+        JSON.stringify(out.forwarded)
+      );
     }
   });
 
-  test(`${transport}: lagging empty url with protected error root is refused`, async () => {
+  test(`${transport}: a confirmed error document is not the protected destination that failed`, async () => {
+    const out = await run(() => ({ url: ordinary, title: 'start', status: 'loading' }));
+    assertAttached(out);
+  });
+
+  test(`${transport}: blank tab evidence and a failed protected destination confer no origin`, async () => {
     const out = await run(() => ({
       url: '',
       title: '',
       status: 'loading',
       openerTabId: 2,
     }));
-    assertRefused(out);
+    assertAttached(out);
   });
 
-  test(`${transport}: lagging first read only still refuses when tree is protected error`, async () => {
+  test(`${transport}: an error document with matching failed tab evidence stays attachable`, async () => {
     const out = await run((n) =>
       n <= 1
         ? { url: ordinary, title: 'start', status: 'loading' }
         : { url: failed, title: 'vault.sliccy.ai', status: 'complete' }
     );
-    assertRefused(out);
+    assertAttached(out);
   });
 
-  test(`${transport}: lagging for three reads still refuses`, async () => {
+  test(`${transport}: a subsequently verified error document remains attachable`, async () => {
     const out = await run((n) =>
       n <= 3
         ? { url: ordinary, title: 'start', status: 'loading' }
         : { url: failed, title: 'vault.sliccy.ai', status: 'complete' }
     );
-    assertRefused(out);
+    assertAttached(out);
   });
 
   test(`${transport}: tab changing to protected between demand and announce is refused`, async () => {
@@ -421,7 +522,8 @@ for (const transport of ['seven', 'six-bridge']) {
   for (const [evidence, opts, hidden] of [
     ['ordinary', { navUrl: ordinaryFailed }, false],
     ['absent', { noNative: true }, false],
-    ['protected', { navUrl: failed }, true],
+    ['protected destination', { navUrl: failed }, false],
+    ['held', { navUrl: ordinaryFailed + '?client_id=test' }, true],
   ]) {
     test(
       transport + ': missing unreachableUrl preserves ' + evidence + ' native evidence',
@@ -436,11 +538,11 @@ for (const transport of ['seven', 'six-bridge']) {
     );
   }
 
-  test(`${transport}: unparseable unreachableUrl on error root is refused`, async () => {
+  test(`${transport}: an error root for an unparseable failed URL remains attachable`, async () => {
     const out = await run(() => ({ url: ordinary, title: 'start', status: 'complete' }), {
       tree: errorTree('not a url'),
     });
-    assertRefused(out);
+    assertAttached(out);
   });
 
   test(`${transport}: unreadable frame tree is refused`, async () => {
@@ -477,6 +579,7 @@ for (const transport of ['seven', 'six-bridge']) {
 
   test(`${transport}: refused attach leaves Fetch disabled and the tab usable`, async () => {
     const out = await run(() => ({ url: ordinary, title: 'start', status: 'loading' }), {
+      tree: errorTree(ordinaryFailed + '?client_id=held'),
       followRaw: true,
     });
     assertRefused(out);
@@ -518,7 +621,10 @@ for (const transport of ['seven', 'six-bridge']) {
       {
         tree: (forwarded) =>
           forwarded.includes('Runtime.enable')
-            ? errorTree(failed, { loaderId: 'L-protected' })
+            ? errorTree(failed, {
+                loaderId: 'L-protected',
+                securityOrigin: 'https://vault.sliccy.ai',
+              })
             : errorTree(ordinaryFailed, { loaderId: 'L-ordinary' }),
         navUrl: ordinaryFailed,
         failedRecord: true,
@@ -546,7 +652,10 @@ for (const transport of ['seven', 'six-bridge']) {
       {
         tree: (forwarded) =>
           forwarded.includes('Runtime.enable')
-            ? errorTree(failed, { loaderId: 'L-protected' })
+            ? errorTree(failed, {
+                loaderId: 'L-protected',
+                securityOrigin: 'https://vault.sliccy.ai',
+              })
             : errorTree(ordinaryFailed, { loaderId: 'L-ordinary' }),
         navUrl: ordinaryFailed,
       }
@@ -557,7 +666,7 @@ for (const transport of ['seven', 'six-bridge']) {
 
   test(`${transport}: frameNavigated after inventory cannot widen a frozen attach root`, async () => {
     const d1 = errorTree(ordinaryFailed, { loaderId: 'L1' });
-    const d2 = errorTree(failed, { loaderId: 'L-race' });
+    const d2 = errorTree(failed, { loaderId: 'L-race', securityOrigin: 'https://vault.sliccy.ai' });
     const out = await run(
       () => ({ url: ordinaryFailed, title: 'Missing page', status: 'complete' }),
       {
@@ -591,7 +700,7 @@ for (const transport of ['seven', 'six-bridge']) {
           ).length;
           return trees <= 1
             ? errorTree(ordinaryFailed, { loaderId: 'L1' })
-            : errorTree(failed, { loaderId: 'L2' });
+            : errorTree(failed, { loaderId: 'L2', securityOrigin: 'https://vault.sliccy.ai' });
         },
         navUrl: ordinaryFailed,
       }
@@ -643,7 +752,10 @@ for (const transport of ['seven', 'six-bridge']) {
             },
           };
         }
-        return errorTree(failed, { loaderId: 'L-protected' });
+        return errorTree(failed, {
+          loaderId: 'L-protected',
+          securityOrigin: 'https://vault.sliccy.ai',
+        });
       },
       navUrl: ordinary,
     });
@@ -683,7 +795,10 @@ for (const transport of ['seven', 'six-bridge']) {
     const out = await run(
       () => ({ url: ordinaryFailed, title: 'Missing page', status: 'complete' }),
       {
-        tree: errorTree(failed, { loaderId: 'L-protected' }),
+        tree: errorTree(failed, {
+          loaderId: 'L-protected',
+          securityOrigin: 'https://vault.sliccy.ai',
+        }),
         navUrl: ordinaryFailed,
         failedRecord: true,
         failedRecordUrl: ordinaryFailed,

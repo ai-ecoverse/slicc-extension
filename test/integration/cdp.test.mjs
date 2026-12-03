@@ -9,7 +9,7 @@ import { namesProtectedUrl, redactText, UNANSWERED, urlProtected } from '../../e
 import { launch } from './chrome.mjs';
 import { openExtensionPage } from './extension-page.mjs';
 
-const refused = "slicc: refused: target is on seven's origin";
+const refused = 'slicc: refused: this page or frame is protected and cannot be read or controlled.';
 
 const extensionId = 'ext';
 const slicc = 'https://seven.sliccy.ai/';
@@ -328,13 +328,23 @@ test('seven settles retain the live committed tab check', async () => {
 test('protected origins follow the slicc-browsers corpus, including the vault', async () => {
   const root = new URL('../../node_modules/@ai-ecoverse/slicc-browsers/', import.meta.url);
   const catalog = JSON.parse(await readFile(new URL('catalog.json', root)));
-  assert.deepEqual(protectedRules, catalog.protectedOrigins);
+  assert.deepEqual(protectedRules, {
+    ...catalog.protectedOrigins,
+    refusal: catalog.refusals['surface.protected'],
+    unparseableRefusal: catalog.refusals['url.invalid'],
+    extensionFrames: {
+      ...catalog.protectedOrigins.extensionFrames,
+      shownRefusal: catalog.refusals['extension.shown'],
+      presentRefusal: catalog.refusals['extension.present'],
+    },
+  });
   const shipped = await readFile(new URL('../../extension/protected.mjs', import.meta.url), 'utf8');
   const source = await readFile(new URL('protected.mjs', root), 'utf8');
   assert.equal(shipped, source);
   const data = JSON.parse(await readFile(new URL('protected.json', root)));
   const match = protectedOrigins(protectedRules, data.origins);
-  for (const item of data.urls) assert.equal(match.url(item.url), item.protected, item.url);
+  for (const item of data.urls)
+    assert.equal(match.url(item.url, { readOnly: item.readOnly }), item.protected, item.url);
   for (const item of data.targets) assert.equal(match.target(item), item.protected, item.url);
   for (const item of data.cookieDomains) {
     assert.equal(match.cookieDomain(item.domain), item.protected, item.domain);
@@ -810,7 +820,7 @@ test('an about:blank document on the extension origin is refused at attach, afte
   cdp.close();
 });
 
-test('attach fails closed when the frame tree or the main-frame origin cannot be read, after a control', async () => {
+test('a missing tree refuses attach; a failed main-frame origin read permits attach but not content', async () => {
   const cases = [
     ['control', () => Promise.resolve(plainTree), true],
     [
@@ -828,12 +838,12 @@ test('attach fails closed when the frame tree or the main-frame origin cannot be
     ['hangs', () => new Promise(() => undefined), false, UNANSWERED],
     ['empty', () => Promise.resolve({}), false],
     [
-      'blank without origin',
+      'failed origin read',
       () =>
         Promise.resolve({
           frameTree: { frame: { id: 'MAIN', url: 'about:blank', securityOrigin: '' } },
         }),
-      false,
+      true,
     ],
   ];
   for (const [label, tree, attaches, why = refused] of cases) {
@@ -852,6 +862,15 @@ test('attach fails closed when the frame tree or the main-frame origin cannot be
     if (attaches) {
       assert.deepEqual(answer.result, { sessionId: '8' }, label);
       assert.deepEqual(api.detached, [], label);
+      if (label === 'failed origin read') {
+        const read = await command(cdp, connection, {
+          id: 2,
+          method: 'Runtime.evaluate',
+          params: { expression: '1' },
+          sessionId: '8',
+        });
+        assert.equal(read.error, refused);
+      }
     } else {
       assert.equal(answer.error, why, label);
       assert.deepEqual(api.detached, [8], label);
@@ -944,7 +963,7 @@ test('a second session whose root stops answering while it is stabilized is refu
   cdp.close();
 });
 
-test('a child about: frame whose origin cannot be read is treated as protected', async () => {
+test('a child about:blank whose origin probe fails withholds content commands', async () => {
   const { connection, api, cdp } = open();
   api.locations = new Map([[8, { url: 'https://other.test/' }]]);
   api.debugger.sendCommand = (target, method, params) => {
@@ -1076,8 +1095,12 @@ test('pending url, opener, and a later navigation stay off protected origins', a
     method: 'Target.attachToTarget',
     params: { targetId: '8', flatten: true },
   });
-  assert.equal(inherited.error, refused);
-  assert.equal(api.attached.length, 1);
+  assert.deepEqual(inherited.result, { sessionId: '8' });
+  await command(cdp, connection, {
+    id: 30,
+    method: 'Target.detachFromTarget',
+    params: { sessionId: '8' },
+  });
   api.locations = new Map([[11, { url: 'about:blank', openerTabId: 8 }]]);
   const clear = await command(cdp, connection, {
     id: 4,
@@ -1703,7 +1726,7 @@ test('S7-3 Target.getTargetInfo reports type, url and openerId for every tab', a
     method: 'Target.attachToTarget',
     params: { targetId: '12', flatten: true },
   });
-  assert.equal(attach.error, refused);
+  assert.deepEqual(attach.result, { sessionId: '12' });
   const browser = await command(cdp, connection, { id: 5, method: 'Target.getTargetInfo' });
   assert.equal(browser.result.targetInfo.type, 'browser');
   const version = await command(cdp, connection, { id: 6, method: 'Browser.getVersion' });
@@ -1827,7 +1850,7 @@ test('shield refuses browser-wide, origin-keyed and protected-target commands', 
     ['Target.exposeDevToolsProtocol', { targetId: '8' }],
     ['Target.sendMessageToTarget', { targetId: '8', message: '{}' }],
     ['Target.attachToBrowserTarget', {}],
-    ['Target.setAutoAttach', { autoAttach: true, flatten: true }, '8'],
+    ['Target.setAutoAttach', { autoAttach: true, flatten: true }],
     ['Tracing.start', {}, '8'],
     ['Extensions.loadUnpacked', { path: '/x' }, '8'],
     ['Network.clearBrowserCookies', {}, '8'],
@@ -1961,8 +1984,7 @@ test('shield wraps init scripts so they throw on protected origins before client
   assert.equal(sent.method, 'Page.addScriptToEvaluateOnNewDocument');
   assert.equal(sent.params.runImmediately, true);
   assert.ok(sent.params.source.endsWith('\nwindow.marker = 1;'));
-  assert.ok(sent.params.source.startsWith('if ((function () {'));
-  assert.match(sent.params.source, /throw "slicc: refused: init script on a protected origin"/);
+  assert.ok(sent.params.source.includes(refused));
   cdp.close();
 });
 

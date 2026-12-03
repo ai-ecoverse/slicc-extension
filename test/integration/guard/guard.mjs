@@ -3,6 +3,16 @@ import { summary } from '@ai-ecoverse/slicc-browsers/guard-runner';
 
 export const sendMs = 40000;
 
+export function cdpError({ message, code }) {
+  if (Number.isInteger(code)) return { code, message };
+  try {
+    const wire = JSON.parse(message);
+    if (Number.isInteger(wire?.code) && typeof wire.message === 'string')
+      return { code: wire.code, message: wire.message };
+  } catch {}
+  return { message };
+}
+
 export function settled(promise, ms, what) {
   let done = false;
   const work = Promise.resolve(promise).finally(() => {
@@ -68,6 +78,11 @@ export function carriers(list) {
 export function capabilities(transport) {
   return {
     autoAttach: false,
+    stockSetup: false,
+    syntheticAutoAttach: false,
+    closeProtected: false,
+    originReadFault: false,
+    stockPuppeteer: true,
     browserSession: false,
     browserContexts: false,
     extensionWorld: true,

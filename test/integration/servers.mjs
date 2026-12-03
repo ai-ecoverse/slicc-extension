@@ -166,6 +166,13 @@ export async function pages(tls) {
     });
     if (probes(response, pathname, searchParams)) return;
     if (seven(request, response, pathname, searchParams)) return;
+    if (pathname === '/strict-csp')
+      return response
+        .writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': "script-src 'self'",
+        })
+        .end('<!doctype html><title>strict CSP</title><body>strict CSP</body>');
     if (pathname === '/page-version')
       return response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(version);
     if (pathname.startsWith('/controller/')) {

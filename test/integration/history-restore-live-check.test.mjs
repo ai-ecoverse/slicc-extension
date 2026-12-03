@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { UNSEEN_CONTEXT, UNSETTLED } from '../../extension/shield.js';
 import { launch } from './chrome.mjs';
 import { install } from './client.mjs';
 import { extId } from './extension-page.mjs';
+import { historyOrdinaryControl } from './fixtures/history-ordinary-control.mjs';
 
 const vault = 'https://vault.sliccy.ai/marker';
 const ordinary = 'https://ordinary.test/marker';
@@ -231,10 +233,11 @@ async function heldRestoreAttempt(page, transport, workerSession, variant) {
     (targetId) => globalThis.h.cdp.send('Target.attachToTarget', { targetId, flatten: true }),
     targetId
   );
-  const control = await page.evaluate(
-    ([sessionId, expression]) => globalThis.h.evaluate(sessionId, expression),
-    [sessionId, readExpr]
-  );
+  const control = await page.evaluate(historyOrdinaryControl, [
+    sessionId,
+    readExpr,
+    [UNSETTLED, UNSEEN_CONTEXT],
+  ]);
   if (typeof control !== 'string') {
     const diagnostic = await chrome.cdp.send(
       'Runtime.evaluate',
@@ -249,7 +252,9 @@ async function heldRestoreAttempt(page, transport, workerSession, variant) {
       JSON.stringify({ transport, variant, control, diagnostic: diagnostic.result?.value })
     );
   }
-  assert.equal(JSON.parse(control).doc, 'ordinary');
+  const marker = JSON.parse(control);
+  assert.equal(marker.doc, 'ordinary');
+  assert.equal(marker.href, `${ordinary}?n=${tag}`);
   let ax;
   const axMethods = [
     'DOM.resolveNode',

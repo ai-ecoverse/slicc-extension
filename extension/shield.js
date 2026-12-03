@@ -1,3 +1,7 @@
+import { guard as engine, frameContentProtected, frameProtected } from './guard.js';
+
+export { initScriptPrefix } from './guard.js';
+
 const ORIGIN_KEYS = new Set([
   'origin',
   'securityOrigin',
@@ -93,12 +97,13 @@ const OUTRIGHT = new Map([
   ],
 ]);
 
-export const COOKIES = "slicc: refused: cookies on seven's origin";
-export const UNSEEN = 'slicc: refused: unknown request';
+export const COOKIES = engine.refusal('cookie.protectedWrite');
+export const UNSEEN = engine.refusal('request.unseen');
 
 export function refusedOutright(method, params, sessionId) {
   const reason = OUTRIGHT.get(method);
-  if (reason) return `slicc: refused: ${reason}`;
+  if (reason && !(method === 'Target.setAutoAttach' && typeof sessionId === 'string'))
+    return `slicc: refused: ${reason}`;
   if (
     (method === 'Browser.setPermission' || method === 'Browser.grantPermissions') &&
     typeof params?.origin !== 'string'
@@ -123,44 +128,12 @@ export function cookieReader(method) {
   return COOKIE_READERS.has(method);
 }
 
-export function webSocketAsHttp(url) {
-  const lower = url.toLowerCase();
-  if (lower.startsWith('wss:')) return `https:${url.slice(4)}`;
-  if (lower.startsWith('ws:')) return `http:${url.slice(3)}`;
-  return url;
-}
-
 export function urlProtected(guard, text, options = {}) {
-  if (typeof text !== 'string' || text === '') return false;
-  if (guard.url(text, options)) return true;
-  const web = webSocketAsHttp(text);
-  return web !== text && guard.url(web, options);
+  return typeof text === 'string' && guard.url(text, options);
 }
 
-const SIGN_IN_MARKERS = ['redirect_uri=', 'client_id=', '/auth/callback'];
-const DECODE_ROUNDS = 8;
-
-function signInMarked(text) {
-  let current = text;
-  for (let round = 0; ; round += 1) {
-    const lower = current.toLowerCase();
-    if (SIGN_IN_MARKERS.some((marker) => lower.includes(marker))) return true;
-    let next;
-    try {
-      next = decodeURIComponent(current);
-    } catch {
-      return true;
-    }
-    if (next === current) return false;
-    if (round === DECODE_ROUNDS) return true;
-    current = next;
-  }
-}
-
-export function errorUrlProtected(guard, text) {
-  if (typeof text !== 'string' || !text) return false;
-  if (urlProtected(guard, text) || signInMarked(text)) return true;
-  return URL.canParse(text) && signInMarked(new URL(text).href);
+export function errorUrlProtected(_guard, text) {
+  return frameProtected({ url: 'chrome-error://chromewebdata/', unreachableUrl: text });
 }
 
 const SCHEME = /[a-z0-9+.-]/i;
@@ -1074,14 +1047,12 @@ export function binaryHeadersNameProtected(binary, isProtected) {
   }
 }
 
-export function treeNamesProtected(tree, isProtected, errorOnly = false) {
+export function treeNamesProtected(tree, errorOnly = false) {
   const pending = [tree];
   while (pending.length > 0) {
     const node = pending.pop();
     const frame = node?.frame;
-    for (const key of errorOnly ? ['unreachableUrl'] : ['url', 'unreachableUrl']) {
-      if (typeof frame?.[key] === 'string' && isProtected(frame[key])) return true;
-    }
+    if (frame && (!errorOnly || frame.unreachableUrl) && frameContentProtected(frame)) return true;
     if (Array.isArray(node?.childFrames)) pending.push(...node.childFrames);
   }
   return false;
@@ -1140,36 +1111,6 @@ export function cookieRefused(guard, params) {
   const p = params ?? {};
   if (Array.isArray(p.cookies)) return p.cookies.some((cookie) => cookieProtected(guard, cookie));
   return cookieProtected(guard, p);
-}
-
-const FORBIDDEN_HOST = /[\u0000-\u0020%\u007f#/:<>?@[\\\]^|]/;
-
-function parsed(text) {
-  try {
-    return new URL(text);
-  } catch {
-    return null;
-  }
-}
-
-export function strictGuard(base, rules) {
-  const noncanonical = (text) => {
-    if (typeof text !== 'string') return false;
-    let u = parsed(text);
-    for (let i = 0; u && rules.innerSchemes.includes(u.protocol.slice(0, -1)) && i < 8; i += 1) {
-      u = parsed(u.href.slice(u.protocol.length));
-    }
-    if (!u?.hostname || u.hostname.startsWith('[')) return false;
-    return FORBIDDEN_HOST.test(u.hostname);
-  };
-  const failClosed = rules.unparseable === 'protected';
-  return {
-    ...base,
-    url: (text, options = {}) =>
-      base.url(text, options) || (failClosed && !options.readOnly && noncanonical(text)),
-    target: (info) => base.target(info) || (failClosed && noncanonical(info?.url)),
-    unparseable: (text) => base.unparseable(text) || noncanonical(text),
-  };
 }
 
 export function cookieUrlUnparseable(guard, params) {
@@ -1449,33 +1390,6 @@ export function patternMatches(pattern, paused) {
   return globRegExp(pattern.urlPattern ?? '*').test(requestUrl(paused));
 }
 
-export function initScriptPrefix(rules) {
-  const domains = JSON.stringify(rules.domains);
-  const hosts = JSON.stringify(rules.hosts);
-  const zones = JSON.stringify(
-    (rules.zones ?? []).map((zone) => [`.${zone.domain}`, zone.unprotectedLabels ?? []])
-  );
-  const any = JSON.stringify(rules.anySchemes.map((s) => `${s}:`));
-  const privileged = JSON.stringify(rules.protectedSchemes.map((s) => `${s}:`));
-  const exceptions = JSON.stringify(rules.schemeExceptions);
-  const web = JSON.stringify(rules.schemes.map((s) => `${s}:`));
-  return (
-    `if ((function () { var p = location.protocol; if (${any}.indexOf(p) >= 0) return true; ` +
-    `function named(n) { return ${hosts}.indexOf(n) >= 0 || ${domains}.some(function (d) { return n === d || n.slice(-d.length - 1) === "." + d; }) || ` +
-    `${zones}.some(function (z) { var l = n.slice(0, n.length - z[0].length); return n.slice(-z[0].length) === z[0] && l.indexOf(".") < 0 && z[1].indexOf(l) < 0; }); } ` +
-    `if (${privileged}.indexOf(p) >= 0 && ${exceptions}.indexOf(p + "//" + location.hostname.toLowerCase()) < 0) return true; ` +
-    'try { var o = new URL(self.origin), s = o.protocol, oh = o.hostname.toLowerCase().replace(/\\.$/, ""); ' +
-    `if (${any}.indexOf(s) >= 0) return true; ` +
-    `if (${privileged}.indexOf(s) >= 0 && ${exceptions}.indexOf(s + "//" + oh) < 0) return true; ` +
-    `if (${web}.indexOf(s) >= 0 && named(oh)) return true; ` +
-    '} catch (e) {} ' +
-    'var h = ("" + (document.domain || location.hostname || "")).toLowerCase(); ' +
-    'if (h.slice(-1) === ".") h = h.slice(0, -1); if (h === "") return false; ' +
-    'return named(h); ' +
-    '})()) { throw "slicc: refused: init script on a protected origin"; }\n'
-  );
-}
-
 export const ABOUT_OTHER = 'slicc: refused: about: urls other than about:blank do not open';
 export const ABOUT_STUCK = 'slicc: refused: the page did not open about:blank itself';
 export const ABOUT_WORLD = 'slicc-navigate';
@@ -1521,27 +1435,17 @@ export function assignExpression(url) {
   return `location.assign(${JSON.stringify(url)})`;
 }
 
-export const WORLD = 'slicc: refused: that execution context belongs to a browser extension';
-export const UNSEEN_CONTEXT =
-  'slicc: refused: that execution context or object is not exposed to browser automation';
-export const PROFILED =
-  'slicc: refused: a browser extension runs scripts in this page, and profiling it would expose them';
+export const WORLD = engine.refusal('world.foreign');
+export const UNSEEN_CONTEXT = engine.refusal('world.unavailable');
+export const PROFILED = engine.refusal('world.profile');
 export const RESERVED_WORLD = 'slicc: refused: that world name is reserved for the guard';
 
-const EXTENSION_SCHEMES = [
-  'chrome-extension:',
-  'moz-extension:',
-  'safari-web-extension:',
-  'ms-browser-extension:',
-];
 const PROFILED_DOMAINS = ['Debugger.', 'DOMDebugger.', 'Profiler.', 'HeapProfiler.'];
 const OBJECT_KEY = /^(objectId|\w+ObjectId)$/;
 const OPAQUE_KEYS = new Set(['value', 'unserializableValue', 'expression', 'functionDeclaration']);
 
 export function extensionOrigin(origin) {
-  if (typeof origin !== 'string') return false;
-  const lower = origin.toLowerCase();
-  return EXTENSION_SCHEMES.some((scheme) => lower.startsWith(scheme));
+  return typeof origin === 'string' && engine.extensionFrame(origin);
 }
 
 export function profiled(method) {
@@ -1610,7 +1514,7 @@ export class Worlds {
     const aux = context?.auxData ?? {};
     const origin = typeof context?.origin === 'string' ? context.origin : '';
     if (aux.isDefault !== true && context?.name === ABOUT_WORLD) return 'ours';
-    if (aux.isDefault !== true && (extensionOrigin(origin) || protectedOrigin(origin))) {
+    if (aux.isDefault !== true && (engine.foreignWorld(origin) || protectedOrigin(origin))) {
       return 'foreign';
     }
     if (aux.isDefault === true && protectedOrigin(origin) && aux.frameId !== mainFrameId) {
@@ -1889,8 +1793,7 @@ export class DocumentBindings {
   }
 }
 
-export const EXTENSION_FRAME =
-  "slicc: refused: another browser extension has a frame in this tab, and Chrome doesn't let one extension debug another's frames; reload the tab, which clears that frame until the extension adds it again, or drive the tab through the linked slicc CLI";
+export const EXTENSION_FRAME = engine.refusal('extension.transport');
 
 export function foreignFrame(error) {
   return /chrome-extension:\/\/ URL of different extension/i.test(String(error?.message ?? error));
@@ -2030,7 +1933,7 @@ export function blobOrigin(url, isProtected) {
 }
 
 export function inheritsParentDocument(url) {
-  return typeof url === 'string' && /^about:(?:blank|srcdoc)(?:[?#]|$)/i.test(url);
+  return typeof url === 'string' && engine.inheriting(url);
 }
 
 export function blobChildUrlProtected(url, isProtected) {
@@ -2039,16 +1942,12 @@ export function blobChildUrlProtected(url, isProtected) {
   return isProtected(url);
 }
 
-export function blobTreeProtected(tree, isProtected) {
+export function blobTreeProtected(tree, withheld) {
   const pending = Array.isArray(tree?.childFrames) ? [...tree.childFrames] : [];
   while (pending.length > 0) {
     const node = pending.pop();
     const frame = node?.frame;
-    const url = frame?.url;
-    const origin = frame?.securityOrigin;
-    if (blobChildUrlProtected(url, isProtected)) return true;
-    if (typeof origin === 'string' && isProtected(origin)) return true;
-    if (frame && missingInheritedOrigin(frame)) return true;
+    if (frame && (withheld?.(frame) || frameContentProtected(frame))) return true;
     if (Array.isArray(node?.childFrames)) pending.push(...node.childFrames);
   }
   return false;

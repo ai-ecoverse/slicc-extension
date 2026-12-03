@@ -4,6 +4,7 @@ import { createHash, createPublicKey } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { engine } from '@ai-ecoverse/slicc-browsers/engine';
 import { fixtureServer } from '@ai-ecoverse/slicc-browsers/fixture';
 import { waitFor } from '@ai-ecoverse/slicc-browsers/guard-driver.mjs';
 import { run } from '@ai-ecoverse/slicc-browsers/guard-runner';
@@ -12,9 +13,11 @@ import { install } from '../client.mjs';
 import { copies } from '../copies.mjs';
 import { extId, fixtureId } from '../extension-page.mjs';
 import { certificate } from '../servers.mjs';
+import { traceBurst } from './burst.mjs';
 import {
   capabilities,
   carrier,
+  cdpError,
   entries,
   report,
   send,
@@ -24,6 +27,8 @@ import {
   waitEvent,
 } from './guard.mjs';
 import { armInbound, inboundDelay, workerEval } from './inbound.mjs';
+import { checksSubscriptions, nativeEnables } from './native-enables.mjs';
+import { connectPuppeteer } from './stock-page.mjs';
 
 const set = JSON.parse(
   await readFile(
@@ -70,7 +75,7 @@ async function setUp() {
   spki = createHash('sha256')
     .update(createPublicKey(tls.cert).export({ type: 'spki', format: 'der' }))
     .digest('base64');
-  fixture = await fixtureServer({ tls });
+  fixture = { ...(await fixtureServer({ tls })), connectPuppeteer };
 }
 
 async function tearDown() {
@@ -209,6 +214,7 @@ async function browser(extra = []) {
     const { sessionId } = await send(cdp, 'Target.attachToTarget', { targetId, flatten: true });
     const events = [];
     const messages = [];
+    const listeners = new Set();
     const off = cdp.on(({ method, params, sessionId: from }) => {
       if (method !== 'Runtime.bindingCalled' || from !== sessionId || params.name !== binding)
         return;
@@ -217,7 +223,9 @@ async function browser(extra = []) {
         messages.push(payload.text);
         return;
       }
-      events.push(asGiven(payload.event));
+      const event = asGiven(payload.event);
+      events.push(event);
+      for (const listener of listeners) listener(event);
     });
     let closing;
     const close = () => {
@@ -257,6 +265,10 @@ async function browser(extra = []) {
       transport,
       events,
       messages,
+      on(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       async send(method, params, session) {
         const raw = params?.targetId;
         const local =
@@ -274,10 +286,7 @@ async function browser(extra = []) {
         const answer = await call([method, local, ...(session === undefined ? [] : [session])]);
         if (answer.ok) return asGiven(answer.result);
         const error = new Error(answer.message);
-        error.cdp = {
-          message: answer.message,
-          ...(answer.code === undefined ? {} : { code: answer.code }),
-        };
+        error.cdp = cdpError(answer);
         throw error;
       },
       waitEvent: (predicate, ms = 10000) => waitEvent(events, predicate, ms),
@@ -299,6 +308,13 @@ async function browser(extra = []) {
   return {
     observer,
     guarded,
+    nativeEnables: (log) =>
+      nativeEnables(
+        observer,
+        async (fn, ...args) =>
+          evaluate(cdp, await workerSession(), `(${fn})(...${JSON.stringify(args)})`),
+        log
+      ),
     async close() {
       await chrome.close();
       await copy.remove();
@@ -317,7 +333,7 @@ async function pooled(slot, fresh = false, shared = false) {
   return list[slot];
 }
 
-async function clients(transport, metadata) {
+async function clients(transport, metadata, record) {
   const { slot } = metadata;
   const shared = (metadata.vector.requires ?? []).includes('siteIsolationOff');
   const fresh = metadata.leg !== 'guarded' && cachesAuth(metadata.vector);
@@ -325,7 +341,30 @@ async function clients(transport, metadata) {
   if (metadata.leg === 'guarded') await live[slot]?.();
   const made = await own.guarded(transport);
   live[slot] = made.close;
-  return { client: made.client, unguarded: own.observer, close: made.close };
+  const trace =
+    metadata.vector.id === 'C8.sealed-attach.burst'
+      ? traceBurst(made.client, metadata.variant)
+      : undefined;
+  const control = checksSubscriptions(metadata.vector)
+    ? await own
+        .nativeEnables((fact) => record({ vector: metadata.vector.id, ...fact }))
+        .catch(async (error) => {
+          await made.close();
+          throw error;
+        })
+    : undefined;
+  return {
+    client: made.client,
+    unguarded: control?.raw ?? own.observer,
+    close: async () => {
+      trace?.();
+      try {
+        await control?.close();
+      } finally {
+        await made.close();
+      }
+    },
+  };
 }
 
 export async function secondClient(transport, leg) {
@@ -344,8 +383,16 @@ async function sweep(transport, variant) {
   const started = Date.now();
   let done = 0;
   const tally = {};
+  const native = new Map();
+  const record = (fact) => {
+    const key = JSON.stringify(fact);
+    if (!native.has(key)) {
+      native.set(key, fact);
+      console.log('raw-enable', JSON.stringify({ transport, variant, ...fact }));
+    }
+  };
   const options = {
-    clientFactory: (metadata) => clients(transport, metadata),
+    clientFactory: (metadata) => clients(transport, metadata, record),
     targets: targets(transport),
     capabilities: capabilities(transport),
     extensionFrameId: fixtureId,
@@ -365,7 +412,12 @@ async function sweep(transport, variant) {
     },
   };
   const { results } = await run(set, options);
-  return { results, tally, seconds: Math.round((Date.now() - started) / 1000) };
+  return {
+    results,
+    tally,
+    nativeEnables: [...native.values()],
+    seconds: Math.round((Date.now() - started) / 1000),
+  };
 }
 
 export async function runGuard(transport, variant) {
@@ -376,15 +428,25 @@ export async function runGuard(transport, variant) {
   } finally {
     await tearDown();
   }
-  const { results, tally, seconds } = swept;
+  const { results, tally, nativeEnables, seconds } = swept;
   const summary = report(set, results, sha, transport);
+  summary.line += ` engine=${engine().info().digest}`;
   const problems = strict(summary);
   const out = new URL('../../../artifacts/guard/', import.meta.url);
   await mkdir(out, { recursive: true });
   await writeFile(
     new URL(`${transport}-${variant}.json`, out),
     `${JSON.stringify(
-      { transport, variants: [variant], sha, seconds, carriers: tally, problems, ...summary },
+      {
+        transport,
+        variants: [variant],
+        sha,
+        seconds,
+        carriers: tally,
+        nativeEnables,
+        problems,
+        ...summary,
+      },
       null,
       2
     )}\n`

@@ -14,14 +14,10 @@
       return arr;
     };
   }
-  const _six = ['www.sliccy.ai'];
-  const _seven = globalThis.__sliccSeven;
+  const allowed = globalThis.__sliccSeven?.allowed;
   delete globalThis.__sliccSeven;
-  const _exL = _seven.excludedLabels;
-  const _exP = _seven.excludedLabelPrefixes;
+  if (allowed !== true) throw 0;
   const h = location.hostname;
-  const l = new RegExp(_seven.originHostPattern).exec(h)?.[1];
-  if (!l || (!_six.includes(h) && (_exL.includes(l) || _exP.some((p) => l.startsWith(p))))) throw 0;
   const expected = `https://${h}`;
   if (location.origin !== expected || globalThis.origin !== expected) throw 0;
 }

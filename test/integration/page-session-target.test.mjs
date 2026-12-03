@@ -6,9 +6,8 @@ import { build } from 'esbuild';
 const NOT_ALLOWED = '{"code":-32000,"message":"Not allowed"}';
 const RELATED = 'slicc: refused: Target.autoAttachRelated is not supported: attach to each target';
 const FLATTEN = 'slicc: refused: only flatten: true is supported';
-const AUTO = 'slicc: refused: auto-attach is not supported by the extension bridge';
 const SESSIONLESS = 'No tab attached for sessionId: (none). Attach to a target first.';
-const PROTECTED = catalog.protectedOrigins.refusal;
+const PROTECTED = catalog.refusals['surface.protected'];
 
 const tabs = new Map([
   [1, { id: 1, url: 'https://ordinary.test/start', title: 'one', status: 'complete' }],
@@ -351,7 +350,7 @@ for (const scoped of [true, false]) {
   });
 }
 
-test('six-bridge: a page session answers Target.setAutoAttach {autoAttach: false} with {} and sends nothing to the debugger', async () => {
+test('six-bridge: a page session acknowledges Target.setAutoAttach {autoAttach: false} without disabling backend interception', async () => {
   const live = await sixBridge();
   try {
     const at = live.mark();
@@ -368,7 +367,7 @@ test('six-bridge: a page session answers Target.setAutoAttach {autoAttach: false
   }
 });
 
-test('six-bridge: a page session refuses Target.setAutoAttach {autoAttach: true} and never forwards it', async () => {
+test('six-bridge: a page session acknowledges Target.setAutoAttach {autoAttach: true} and never forwards it', async () => {
   const live = await sixBridge();
   try {
     const reply = await live.send(
@@ -376,7 +375,7 @@ test('six-bridge: a page session refuses Target.setAutoAttach {autoAttach: true}
       { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
       live.sessionId
     );
-    assert.equal(reply.error, AUTO);
+    assert.deepEqual(reply.result, {});
     assert.equal(
       live.sent.some((s) => s.method === 'Target.setAutoAttach'),
       false

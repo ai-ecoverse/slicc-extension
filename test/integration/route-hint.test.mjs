@@ -12,7 +12,6 @@ const extId = 'akjjllgokmbgpbdbmafpiefnhidlmbgf';
 const SEVEN_AUTO = 'slicc: refused: Target.setAutoAttach is not supported: attach to each target';
 const SEVEN_RELATED =
   'slicc: refused: Target.autoAttachRelated is not supported: attach to each target';
-const SIX_SESSION = 'slicc: refused: auto-attach is not supported by the extension bridge';
 const SIX_SESSIONLESS = 'No tab attached for sessionId: (none). Attach to a target first.';
 const AUTO = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
 const AUTO_OFF = { autoAttach: false, waitForDebuggerOnStart: false, flatten: true };
@@ -129,7 +128,7 @@ for (const transport of transports) {
     assert.equal(version.result.jsVersion, '');
   });
 
-  test(`${transport} Target.setAutoAttach and autoAttachRelated refusals are pinned and never reach chrome.debugger`, async (t) => {
+  test(`${transport} page auto-attach setup is acknowledged without changing backend child interception`, async (t) => {
     const page = await client(t, transport);
     const hooked = await hook(page);
     const opened = await page.evaluate(async () => {
@@ -170,17 +169,14 @@ for (const transport of transports) {
       false,
       JSON.stringify(sent)
     );
+    assert.deepEqual(answer.onSession, { result: {} });
+    assert.deepEqual(answer.offSession, { result: {} });
     if (transport === 'seven') {
       assert.equal(answer.sessionless.error, SEVEN_AUTO);
-      assert.equal(answer.onSession.error, SEVEN_AUTO);
-      assert.equal(answer.offSession.error, SEVEN_AUTO);
       assert.equal(answer.related.error, SEVEN_RELATED);
       return;
     }
     assert.equal(answer.sessionless.error, SIX_SESSIONLESS);
-    assert.equal(answer.onSession.error, SIX_SESSION);
-    assert.equal(answer.offSession.error, undefined, JSON.stringify(answer.offSession));
-    assert.deepEqual(answer.offSession.result, {});
     assert.equal(answer.related.error, SIX_SESSIONLESS);
   });
 }

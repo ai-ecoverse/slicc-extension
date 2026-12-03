@@ -293,7 +293,7 @@ interface ChromeAPI {
     getFrame(details: {
       tabId: number;
       frameId: number;
-    }): Promise<{ url: string; documentId?: string } | null>;
+    }): Promise<{ url: string; documentId?: string; errorOccurred?: boolean } | null>;
     onBeforeNavigate: { addListener(callback: (details: ChromeNavigationDetails) => void): void };
     onCommitted: { addListener(callback: (details: ChromeNavigationDetails) => void): void };
     onCreatedNavigationTarget: {

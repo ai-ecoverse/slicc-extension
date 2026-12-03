@@ -192,6 +192,82 @@ for (const transport of transports) {
   });
 }
 
+for (const transport of transports) {
+  test(`${transport}: reloading a sealed error page never publishes its protected document pause`, async (t) => {
+    const page = await client(t, transport);
+    const failed = destinations.vault + '/doc?sealed-fetch-reload=' + transport;
+    const start = ordinary + '/start?sealed-fetch-reload=' + transport;
+    const { targetId, sessionId } = await page.evaluate((url) => h.open(url), start);
+    const { targetInfos } = await chrome.cdp.send('Target.getTargets');
+    const tab = targetInfos.find((x) => x.type === 'page' && x.url === start);
+    assert.ok(tab, 'observer can identify the ordinary starting document');
+    const raw = await chrome.cdp.send('Target.attachToTarget', {
+      targetId: tab.targetId,
+      flatten: true,
+    });
+    try {
+      await chrome.cdp.send('Page.enable', {}, raw.sessionId);
+      const send = (method, params = {}) =>
+        page.evaluate(({ method, params, sessionId }) => h.attempt(method, params, sessionId), {
+          method,
+          params,
+          sessionId,
+        });
+      await send('Page.navigate', { url: ordinary + '/redirect?to=' + encodeURIComponent(failed) });
+      const errorFrame = async (previous) => {
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline) {
+          const {
+            frameTree: { frame },
+          } = await chrome.cdp.send('Page.getFrameTree', {}, raw.sessionId);
+          if (
+            frame.url === 'chrome-error://chromewebdata/' &&
+            frame.unreachableUrl === failed &&
+            frame.loaderId &&
+            frame.loaderId !== previous
+          )
+            return frame;
+          await new Promise((resolve) => setTimeout(resolve, 30));
+        }
+        assert.fail('observer saw no new error document for the exact failed URL');
+      };
+      const before = await errorFrame();
+      assert.match(
+        (await send('Runtime.evaluate', { expression: 'document.title' })).error ?? '',
+        /^slicc: refused:/
+      );
+      const mark = await page.evaluate(() => h.events.length);
+      assert.equal(
+        (await send('Fetch.enable', { patterns: [{ urlPattern: '*' }], handleAuthRequests: true }))
+          .error,
+        undefined
+      );
+      assert.equal((await send('Page.reload')).error, undefined);
+      await errorFrame(before.loaderId);
+      assert.match(
+        (await send('Runtime.evaluate', { expression: 'document.title' })).error ?? '',
+        /^slicc: refused:/
+      );
+      const seen = await page.evaluate(
+        ({ mark, sessionId }) =>
+          h.events
+            .slice(mark)
+            .filter(
+              (e) =>
+                e.sessionId === sessionId &&
+                ['Fetch.requestPaused', 'Fetch.authRequired'].includes(e.method)
+            )
+            .map((e) => e.method),
+        { mark, sessionId }
+      );
+      assert.deepEqual(seen, [], 'the reload settled privately, without client help');
+    } finally {
+      await chrome.cdp.send('Target.detachFromTarget', { sessionId: raw.sessionId });
+      await page.evaluate((id) => h.close(id), targetId);
+    }
+  });
+}
+
 function guessed(page, dest, tag) {
   return page.evaluate(
     async ({ ordinary, dest, tag, probes }) => {

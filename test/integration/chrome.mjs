@@ -2,8 +2,11 @@ import { createHash, createPublicKey } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import catalog from '@ai-ecoverse/slicc-browsers' with { type: 'json' };
 import { launch as start } from '@ai-ecoverse/slicc-shared-web/harness';
-import { seven } from '../../extension/seven.js';
+
+const seven = catalog.seven;
+
 import { copies } from './copies.mjs';
 import { certificate, ims, pages, upstream } from './servers.mjs';
 
