@@ -49,7 +49,7 @@ The extension has no `externally_connectable`, so no web page, www included, get
 
 At `document_start` on `https://*.sliccy.ai/*` the extension defines a frozen `globalThis.sliccExtension` in the page's own world.
 
-The service worker requires the engine’s `seven` role and a matching HTTPS origin. Document-start gates and client init scripts try the packaged WebAssembly engine first. When WebAssembly is unavailable or compilation is refused by CSP, they use the same release’s pure JavaScript engine. An engine error does not authorize the page or run the client script. `scripts/build-seven.mjs` also generates the Chrome manifest exclusions. For the labels in its `initiatorLabels` allowlist, it also writes them as the rule's `excludedInitiatorDomains` in `extension/rules.json`, so requests those hosts start are not lifted. In CI the build fails if the committed manifest or rules are out of date.
+The service worker requires the engine’s `seven` role and a matching HTTPS origin. The full guard engine stays in the service worker. Both Seven document-start gates and the synchronous check before client init scripts embed only the released URL classifier. It uses WebAssembly first and the matching JavaScript classifier when WebAssembly is unavailable or CSP refuses compilation. An engine error does not authorize the page or run the client script. `scripts/build-seven.mjs` also generates the Chrome manifest exclusions. For the labels in its `initiatorLabels` allowlist, it also writes them as the rule's `excludedInitiatorDomains` in `extension/rules.json`, so requests those hosts start are not lifted. In CI the build fails if the committed manifest or rules are out of date.
 
 ## PRE-1 origin protection
 

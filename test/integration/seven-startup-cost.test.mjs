@@ -72,7 +72,10 @@ test('Seven document-start gate timing on regular and strict-CSP pages', {
       const tab = await base.tab();
       try {
         const report = await measure(tab, path);
-        console.log('seven-gate-startup', JSON.stringify({ host: 'seven.sliccy.ai', path, n: 7, ...report }));
+        console.log(
+          'seven-gate-startup',
+          JSON.stringify({ host: 'seven.sliccy.ai', path, n: 7, ...report })
+        );
       } finally {
         await tab.close();
       }
