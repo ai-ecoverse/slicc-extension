@@ -305,14 +305,18 @@ for (const transport of ['seven', 'six-bridge']) {
       await assert.rejects(f.command('Page.getFrameTree'), /slicc: refused:/);
     });
 
-    test(`${transport}: ${scheme} mutation restore early return opens history gap`, async (t) => {
+    test(`${transport}: ${scheme} history lock still refuses capture when the commit check returns early`, async (t) => {
       const f = await fixture(transport, { tabUrl: ord, treeUrl: ord, histUrl: protVault });
       t.after(f.close);
       assert.equal(f.attached, true);
       await assert.rejects(f.command('Page.captureScreenshot'), /slicc: refused:/);
       const restore = f.mutateRestoreEarlyReturn();
       t.after(restore);
-      assert.deepEqual(await f.command('Page.captureScreenshot'), { data: resultMarker });
+      const reads = f.historyReads();
+      const sent = f.forwarded.length;
+      await assert.rejects(f.command('Page.captureScreenshot'), /slicc: refused:/);
+      assert.ok(f.historyReads() > reads, 'the lock samples history independently');
+      assert.ok(!f.forwarded.slice(sent).includes('Page.captureScreenshot'));
     });
   }
 

@@ -27,6 +27,7 @@ import {
   waitEvent,
 } from './guard.mjs';
 import { armInbound, inboundDelay, workerEval } from './inbound.mjs';
+import { checksSubscriptions, nativeEnables } from './native-enables.mjs';
 import { connectPuppeteer } from './stock-page.mjs';
 
 const set = JSON.parse(
@@ -307,6 +308,13 @@ async function browser(extra = []) {
   return {
     observer,
     guarded,
+    nativeEnables: (log) =>
+      nativeEnables(
+        observer,
+        async (fn, ...args) =>
+          evaluate(cdp, await workerSession(), `(${fn})(...${JSON.stringify(args)})`),
+        log
+      ),
     async close() {
       await chrome.close();
       await copy.remove();
@@ -325,7 +333,7 @@ async function pooled(slot, fresh = false, shared = false) {
   return list[slot];
 }
 
-async function clients(transport, metadata) {
+async function clients(transport, metadata, record) {
   const { slot } = metadata;
   const shared = (metadata.vector.requires ?? []).includes('siteIsolationOff');
   const fresh = metadata.leg !== 'guarded' && cachesAuth(metadata.vector);
@@ -337,12 +345,24 @@ async function clients(transport, metadata) {
     metadata.vector.id === 'C8.sealed-attach.burst'
       ? traceBurst(made.client, metadata.variant)
       : undefined;
+  const control = checksSubscriptions(metadata.vector)
+    ? await own
+        .nativeEnables((fact) => record({ vector: metadata.vector.id, ...fact }))
+        .catch(async (error) => {
+          await made.close();
+          throw error;
+        })
+    : undefined;
   return {
     client: made.client,
-    unguarded: own.observer,
-    close: () => {
+    unguarded: control?.raw ?? own.observer,
+    close: async () => {
       trace?.();
-      return made.close();
+      try {
+        await control?.close();
+      } finally {
+        await made.close();
+      }
     },
   };
 }
@@ -363,8 +383,16 @@ async function sweep(transport, variant) {
   const started = Date.now();
   let done = 0;
   const tally = {};
+  const native = new Map();
+  const record = (fact) => {
+    const key = JSON.stringify(fact);
+    if (!native.has(key)) {
+      native.set(key, fact);
+      console.log('raw-enable', JSON.stringify({ transport, variant, ...fact }));
+    }
+  };
   const options = {
-    clientFactory: (metadata) => clients(transport, metadata),
+    clientFactory: (metadata) => clients(transport, metadata, record),
     targets: targets(transport),
     capabilities: capabilities(transport),
     extensionFrameId: fixtureId,
@@ -384,7 +412,12 @@ async function sweep(transport, variant) {
     },
   };
   const { results } = await run(set, options);
-  return { results, tally, seconds: Math.round((Date.now() - started) / 1000) };
+  return {
+    results,
+    tally,
+    nativeEnables: [...native.values()],
+    seconds: Math.round((Date.now() - started) / 1000),
+  };
 }
 
 export async function runGuard(transport, variant) {
@@ -395,7 +428,7 @@ export async function runGuard(transport, variant) {
   } finally {
     await tearDown();
   }
-  const { results, tally, seconds } = swept;
+  const { results, tally, nativeEnables, seconds } = swept;
   const summary = report(set, results, sha, transport);
   summary.line += ` engine=${engine().info().digest}`;
   const problems = strict(summary);
@@ -404,7 +437,16 @@ export async function runGuard(transport, variant) {
   await writeFile(
     new URL(`${transport}-${variant}.json`, out),
     `${JSON.stringify(
-      { transport, variants: [variant], sha, seconds, carriers: tally, problems, ...summary },
+      {
+        transport,
+        variants: [variant],
+        sha,
+        seconds,
+        carriers: tally,
+        nativeEnables,
+        problems,
+        ...summary,
+      },
       null,
       2
     )}\n`
