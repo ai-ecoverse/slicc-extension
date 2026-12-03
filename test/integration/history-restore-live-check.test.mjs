@@ -111,7 +111,11 @@ async function prepareExtension(paths) {
   const remove = event.removeListener.bind(event);
   const lagged = new Map();
   event.addListener = (fn, ...rest) => {
-    const wrapped = (details) => setTimeout(() => fn(details), 2000);
+    const wrapped = (details) => {
+      const entry = {name, tabId:details?.tabId, frameId:details?.frameId, url:details?.url, done:false};
+      (globalThis.__sliccHistoryNavigation ??= []).push(entry);
+      setTimeout(() => { try { fn(details); } finally { entry.done = true; } }, 2000);
+    };
     lagged.set(fn, wrapped);
     return add(wrapped, ...rest);
   };
@@ -222,6 +226,7 @@ async function heldRestoreAttempt(page, transport, workerSession, variant) {
   let params = method === 'Runtime.evaluate' ? { expression, returnByValue: true } : {};
   const tab = await historyTab(tag);
   const targetId = await clientTab(page, `${ordinary}?n=${tag}`);
+  await delivered(workerSession, targetId, `${ordinary}?n=${tag}`);
   const { sessionId } = await page.evaluate(
     (targetId) => globalThis.h.cdp.send('Target.attachToTarget', { targetId, flatten: true }),
     targetId
@@ -496,6 +501,31 @@ async function clientTab(page, prefix) {
     }
     return '';
   }, prefix);
+}
+
+async function delivered(workerSession, targetId, url) {
+  const answer = await chrome.cdp.send(
+    'Runtime.evaluate',
+    {
+      expression: `(async () => {
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline) {
+          const seen = (globalThis.__sliccHistoryNavigation ?? []).filter((entry) => entry.tabId === ${Number(targetId)});
+          if (seen.some((entry) => entry.name === 'onCompleted' && entry.frameId === 0 && entry.url === ${JSON.stringify(url)}) && seen.every((entry) => entry.done)) return true;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        return JSON.stringify(globalThis.__sliccHistoryNavigation?.filter((entry) => entry.tabId === ${Number(targetId)}) ?? null);
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    },
+    workerSession
+  );
+  assert.equal(
+    answer.result?.value,
+    true,
+    `setup: the guard did not receive the delayed navigation events for ${url}: ${JSON.stringify(answer.result?.value ?? answer.exceptionDetails)}`
+  );
 }
 
 async function historyTab(tag) {
@@ -872,6 +902,7 @@ test('a restored history entry is admitted only after a live tab check', {
     if (transport === 'six-bridge') {
       const hopTab = await historyTab('six-bridge-hop');
       const hopExtensionTab = await clientTab(page, `${ordinary}?n=six-bridge-hop`);
+      await delivered(workerSession, hopExtensionTab, `${ordinary}?n=six-bridge-hop`);
       const hopRun = await page.evaluate(blockedHop, hopExtensionTab);
       const hopRows = [hopRun.before, ...(hopRun.during ?? [])].map((row) => parsed(row));
       hops.push({
@@ -898,6 +929,7 @@ test('a restored history entry is admitted only after a live tab check', {
     for (let attempt = 1; attempt <= 3; attempt++) {
       tab = await historyTab(transport);
       const extensionTab = await clientTab(page, `${ordinary}?n=${transport}`);
+      await delivered(workerSession, extensionTab, `${ordinary}?n=${transport}`);
       run = await page.evaluate(burst, extensionTab);
       console.log(`history-check burst ${transport} ${JSON.stringify(run)}`);
       await page.evaluate(
