@@ -231,7 +231,16 @@ for (const transport of ['seven', 'six-bridge']) {
   test(`${transport}: an ordinary blob document answers content commands`, async (t) => {
     const page = await client(t, transport);
     const { targetId, session } = await open(page, `https://ordinary.test/doc?n=b${++serial}`);
+    await page.evaluate(async (targetId) => {
+      const { sessionId } = await h.cdp.send('Target.attachToTarget', { targetId, flatten: true });
+      await h.cdp.send(
+        'Page.addScriptToEvaluateOnNewDocument',
+        { source: 'globalThis.__ordinaryBlobInit = self.origin' },
+        sessionId
+      );
+    }, targetId);
     const blob = await rawBlob(session);
+    assert.equal(await rawEval(session, 'globalThis.__ordinaryBlobInit'), 'https://ordinary.test');
     assert.match(blob, /^blob:https:\/\/ordinary\.test\//);
     assert.deepEqual(await verdicts(page, targetId), all('answered'));
     await close(page, targetId, session);

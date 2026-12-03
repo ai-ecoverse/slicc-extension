@@ -78,6 +78,10 @@ export function carriers(list) {
 export function capabilities(transport) {
   return {
     autoAttach: false,
+    stockSetup: false,
+    syntheticAutoAttach: false,
+    closeProtected: false,
+    originReadFault: false,
     stockPuppeteer: true,
     browserSession: false,
     browserContexts: false,

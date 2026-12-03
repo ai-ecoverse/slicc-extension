@@ -22,7 +22,7 @@ export function initScriptPrefix(rules) {
   return (
     `if ((() => {try {const e = ${documentEngine}; const url = location.href, securityOrigin = self.origin; const f = e.frameClass({url, securityOrigin}); ` +
     `if (f.protected || f.sealed) return true; const domain = document.domain; if (!domain || domain === location.hostname) return false; ` +
-    `const protocol = e.inheriting(url) ? new URL(securityOrigin).protocol : location.protocol; return e.url(protocol + '//' + domain); ` +
+    `const protocol = e.inheriting(url) || location.protocol === 'blob:' ? new URL(securityOrigin).protocol : location.protocol; return e.url(protocol + '//' + domain); ` +
     `} catch {throw ${JSON.stringify(failure)}}})()) throw ${JSON.stringify(rules.refusal)};\n`
   );
 }
@@ -191,6 +191,21 @@ export function matchingFailure(tab, failed) {
   );
 }
 
+export function verifiedErrorRoot(tab, frame) {
+  return (
+    !!frame &&
+    !frame.parentId &&
+    typeof frame.id === 'string' &&
+    !!frame.id &&
+    typeof frame.loaderId === 'string' &&
+    !!frame.loaderId &&
+    frame.url === 'chrome-error://chromewebdata/' &&
+    frame.securityOrigin === '://' &&
+    matchingFailure(tab, frame.unreachableUrl) &&
+    !frameAccessProtected(frame)
+  );
+}
+
 export function errorView(tab) {
   return {
     ...tab,
@@ -255,6 +270,34 @@ export function withholdSetupEvent(method, params, failedUrl, frameId, loaderId,
   return false;
 }
 
+export async function releaseSetupEvent(pending, current) {
+  try {
+    return (await pending) && current();
+  } catch {
+    return false;
+  }
+}
+
+export function needsSetupHistory(tab, pageUrl, locked) {
+  return (
+    locked ||
+    !tab ||
+    tab.status !== 'complete' ||
+    !/^https?:\/\//.test(pageUrl) ||
+    tab.url !== pageUrl ||
+    !!tab.pendingUrl ||
+    decisions.url(tab.url)
+  );
+}
+
+export function holdSetupEvent(method) {
+  return method.startsWith('Network.') || sealedContentEvent(method) || setupDialog(method);
+}
+
+export function setupDialog(method) {
+  return method === 'Page.javascriptDialogOpening' || method === 'Page.javascriptDialogClosed';
+}
+
 export function setupLocked(tab, history) {
   const url = history?.entries?.[history.currentIndex]?.url;
   return (
@@ -283,7 +326,10 @@ export function originContentMethod(method, params) {
 export function errorContentMethod(method, failedUrl, params) {
   if (
     method === 'Page.addScriptToEvaluateOnNewDocument' &&
-    protectedRules.sealedPreloadSources.includes(params?.source)
+    protectedRules.sealedPreloadSources.includes(params?.source) &&
+    typeof params.worldName === 'string' &&
+    params.worldName.length > 0 &&
+    Object.keys(params).every((key) => key === 'source' || key === 'worldName')
   )
     return false;
   if (method === 'Fetch.enable' || method === 'Fetch.disable')

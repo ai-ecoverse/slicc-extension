@@ -159,9 +159,24 @@ async function sevenAttach(reads, opts = {}) {
     'fx',
     api
   );
+  if (opts.liveFailure) {
+    api.debugger.attach = async () => {
+      forwarded.push('debugger.attach');
+    };
+    api.tabs.remove = async () => {
+      forwarded.push('tabs.remove');
+    };
+    api.tabs.update = async () => {
+      forwarded.push('tabs.update');
+    };
+  }
   if (opts.failedRecord) {
     const recorded = opts.failedRecordUrl ?? failed;
     conn.state.failed.set(1, recorded.split('#')[0]);
+  }
+  if (opts.liveFailure) {
+    for (const method of ['Target.activateTarget', 'Target.closeTarget'])
+      await assert.rejects(conn.dispatch({ method, params: { targetId: '1' } }), refusal);
   }
   let attach;
   try {
@@ -287,6 +302,22 @@ async function sixAttach(reads, opts = {}) {
       return {};
     },
   });
+  if (opts.liveFailure) {
+    deps.attachDebugger = async () => {
+      forwarded.push('debugger.attach');
+      return true;
+    };
+    deps.removeTab = async () => {
+      forwarded.push('tabs.remove');
+    };
+    deps.activateTab = async () => {
+      forwarded.push('tabs.update');
+    };
+    deps.getWindow = async () => {
+      forwarded.push('windows.get');
+      return {};
+    };
+  }
   if (opts.failedRecord) six.__noteFailedForTest(1, opts.failedRecordUrl ?? failed);
   await six.handleBridgePortConnect(port, deps);
   const send = async (raw) => {
@@ -311,6 +342,16 @@ async function sixAttach(reads, opts = {}) {
       params,
       ...(sessionId ? { sessionId } : {}),
     });
+  if (opts.liveFailure) {
+    for (const method of [
+      'Browser.getWindowForTarget',
+      'Target.closeTarget',
+      'Target.activateTarget',
+    ]) {
+      const out = await cdp(method, { targetId: '1' });
+      assert.ok(out.error, method);
+    }
+  }
   const a = await cdp('Target.attachToTarget', { targetId: '1', flatten: true });
   const attach = a.error
     ? { error: typeof a.error === 'string' ? a.error : (a.error.message ?? String(a.error)) }
@@ -360,6 +401,28 @@ function assertAttached(out, title) {
 
 for (const transport of ['seven', 'six-bridge']) {
   const run = transport === 'seven' ? sevenAttach : sixAttach;
+
+  test(`${transport}: a failed load on a live protected document never attaches, activates or closes the tab`, async () => {
+    for (const url of [failed, 'https://seven.sliccy.ai/live']) {
+      const out = await run(() => ({ url, status: 'complete', windowId: 32 }), {
+        liveFailure: true,
+        failedRecord: true,
+        failedRecordUrl: url,
+        navUrl: url,
+        tree: {
+          frameTree: {
+            frame: { id: 'ROOT', loaderId: 'live', url, securityOrigin: new URL(url).origin },
+          },
+        },
+      });
+      assert.match(out.attach.error, refusal);
+      assert.deepEqual(out.announced, []);
+      assert.ok(
+        out.forwarded.every((method) => method === 'Page.getFrameTree'),
+        JSON.stringify(out.forwarded)
+      );
+    }
+  });
 
   test(`${transport}: a confirmed error document is not the protected destination that failed`, async () => {
     const out = await run(() => ({ url: ordinary, title: 'start', status: 'loading' }));

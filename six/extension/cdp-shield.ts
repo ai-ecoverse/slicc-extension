@@ -7,10 +7,13 @@ import {
   frameContentProtected,
   frameProtected,
   guard,
+  holdSetupEvent,
   initScriptPrefix,
   lockSetup,
   nativeRootProtected,
+  needsSetupHistory,
   originContentMethod,
+  releaseSetupEvent,
   sealedContentEvent,
   sealedEventParams,
   sealedFailedUrl,
@@ -18,6 +21,7 @@ import {
   sealedMetadata,
   sealedPayload,
   sealedSetup,
+  setupDialog,
   setupLocked,
   withholdSetupEvent,
 } from '../../extension/guard.js';
@@ -1865,7 +1869,10 @@ export class TabShield {
   private setupLock = false;
   private unlocking: Promise<void> | undefined;
   private setupProbe = 0;
-  private subscriptionCheck: { epoch: number; probe: number; result: Promise<boolean> } | undefined;
+  private replayAllowed = true;
+  private subscriptionCheck:
+    | { revision: number; probe: number; result: Promise<boolean> }
+    | undefined;
   private readonly sealedChildren = new Set<string>();
 
   get sealedEvents(): boolean {
@@ -1889,7 +1896,9 @@ export class TabShield {
       )
     )
       return undefined;
-    return this.sealedEvents ? sealedEventParams(method, params) : params;
+    return this.sealedEvents || (this.setupLock && setupDialog(method))
+      ? sealedEventParams(method, params)
+      : params;
   }
 
   sealedInfo(info: CDPPayload): CDPPayload | undefined {
@@ -2142,33 +2151,45 @@ export class TabShield {
     );
   }
 
-  private async refreshSetupLock(current?: () => boolean): Promise<boolean> {
-    const epoch = this.epoch;
+  private async refreshSetupLock(current?: () => boolean, subscription = false): Promise<boolean> {
+    const revision = this.frameRevision;
     const probe = ++this.setupProbe;
-    this.setupLock = true;
     const raw = await this.readLive();
+    if (
+      subscription &&
+      !needsSetupHistory(
+        raw,
+        this.frames.get(this.mainFrameId)?.[0] ?? '',
+        this.setupLock || this.sealedEvents
+      ) &&
+      this.frameRevision === revision &&
+      this.setupProbe === probe
+    )
+      return true;
     const history = await shieldProbe(this.send('Page.getNavigationHistory', {})).catch(() => ({}));
     if (this.blockedFlag) refuse(PROTECTED_RULES.refusal);
-    if (this.epoch !== epoch || this.setupProbe !== probe || (current && !current())) return false;
+    if (this.frameRevision !== revision || this.setupProbe !== probe || (current && !current()))
+      return false;
     this.setupLock = setupLocked(raw, history);
     return !this.setupLock;
   }
 
   private checkSubscription(): Promise<boolean> {
     const active = this.subscriptionCheck;
-    if (active && active.epoch === this.epoch && active.probe === this.setupProbe)
+    if (active && active.revision === this.frameRevision && active.probe === this.setupProbe)
       return active.result;
-    const result = this.refreshSetupLock().finally(() => {
+    const result = this.refreshSetupLock(undefined, true).finally(() => {
       if (this.subscriptionCheck?.result === result) this.subscriptionCheck = undefined;
     });
-    this.subscriptionCheck = { epoch: this.epoch, probe: this.setupProbe, result };
+    this.subscriptionCheck = { revision: this.frameRevision, probe: this.setupProbe, result };
     return result;
   }
 
   private async subscribe(method: string, input: CDPPayload, forward: Send): Promise<CDPPayload> {
     this.admitUrls(method, input);
     this.admitWorlds(method, input);
-    await this.checkSubscription();
+    const allowed = await this.checkSubscription();
+    if (method === 'Runtime.enable') this.replayAllowed = allowed;
     if (
       [
         'Runtime.enable',
@@ -2338,7 +2359,9 @@ export class TabShield {
   }
 
   visibleContexts(): CDPPayload[] {
-    return this.worlds.visible();
+    return this.replayAllowed && !this.blockedFlag && !this.setupLock && !this.sealedEvents
+      ? this.worlds.visible()
+      : [];
   }
 
   private async frameOf(frameId: string | undefined): Promise<CDPPayload | undefined> {
@@ -3098,6 +3121,16 @@ export class TabShield {
         this.requests.set(id, true);
       }
       return [];
+    }
+    const pending = this.subscriptionCheck;
+    if (pending && !this.sealedEvents && holdSetupEvent(method)) {
+      return releaseSetupEvent(
+        pending.result,
+        () =>
+          !this.blockedFlag &&
+          pending.revision === this.frameRevision &&
+          pending.probe === this.setupProbe
+      ).then((ok) => (ok ? this.finishEvent(method, p) : []));
     }
     return this.finishEvent(method, p);
   }

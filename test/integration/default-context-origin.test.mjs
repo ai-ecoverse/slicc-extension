@@ -93,7 +93,7 @@ function outcome(method, reply) {
   return SHAPES[method](reply.result) ? 'ANSWERED' : `UNEXPECTED ${JSON.stringify(reply.result)}`;
 }
 
-async function open(transport, { url = BLANK, child, opener, reported, worldFails } = {}) {
+async function open(transport, { url = BLANK, child, opener, reported, worldFails, history } = {}) {
   const published = [];
   let blocked = false;
   const events = bus();
@@ -114,7 +114,11 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
       return { frameTree };
     }
     if (method === 'Page.getNavigationHistory') {
-      return { currentIndex: 0, entries: [{ id: 1, url, userTypedURL: url, title: '' }] };
+      const current = (await history?.()) ?? url;
+      return {
+        currentIndex: 0,
+        entries: [{ id: 1, url: current, userTypedURL: current, title: '' }],
+      };
     }
     if (method === 'Page.createIsolatedWorld') {
       if (worldFails) throw new Error('frame origin unavailable');
@@ -204,6 +208,7 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
     if (child)
       await emit('Page.frameNavigated', { frame: frame('child', child, 'root', ORDINARY) });
     return {
+      tab: tabs.get(1),
       command,
       emit,
       published,
@@ -238,7 +243,10 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
   };
   const emit = async (method, params) => {
     const delivered = await shield.onEvent(method, params);
-    for (const message of delivered ?? []) published.push(message);
+    for (const message of delivered ?? []) {
+      const params = shield.eventParams(message.method, message.params ?? {});
+      if (params) published.push({ ...message, params });
+    }
   };
   await command('Page.enable');
   await command('Runtime.enable');
@@ -250,6 +258,7 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
   });
   if (child) await emit('Page.frameNavigated', { frame: frame('child', child, 'root', ORDINARY) });
   return {
+    tab: tabs.get(1),
     command,
     emit,
     published,
@@ -257,6 +266,91 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
     cut: () => blocked,
     close: () => {},
   };
+}
+
+for (const transport of ['seven', 'six-bridge']) {
+  test(`${transport}: ordinary load events survive concurrent stock subscription setup`, async (t) => {
+    const entered = Promise.withResolvers(),
+      ready = Promise.withResolvers();
+    let hold = false;
+    const f = await open(transport, {
+      url: ORDINARY,
+      history: () => {
+        if (hold) {
+          entered.resolve();
+          return ready.promise;
+        }
+      },
+    });
+    t.after(f.close);
+    f.tab.status = 'loading';
+    hold = true;
+    const enables = Promise.all(['Network.enable', 'Log.enable'].map((m) => f.command(m)));
+    await entered.promise;
+    const from = f.published.length;
+    const names = [
+      'Network.requestWillBeSent',
+      'Runtime.executionContextCreated',
+      'Log.entryAdded',
+    ];
+    const notifications = Promise.all([
+      f.emit(names[0], {
+        frameId: 'root',
+        loaderId: 'root-loader',
+        requestId: 'ordinary',
+        type: 'XHR',
+        request: { url: ORDINARY + '/asset' },
+      }),
+      f.emit(names[1], context(77, 'root', ORDINARY)),
+      f.emit(names[2], { entry: { text: 'ordinary-log' } }),
+    ]);
+    assert.ok(!f.published.slice(from).some((m) => names.includes(m.method)));
+    ready.resolve();
+    assert.deepEqual(await enables, [{ result: {} }, { result: {} }]);
+    await notifications;
+    assert.deepEqual(
+      f.published
+        .slice(from)
+        .filter((m) => names.includes(m.method))
+        .map((m) => m.method),
+      names
+    );
+  });
+}
+
+for (const transport of ['seven', 'six-bridge']) {
+  test(`${transport}: a history-only lock projects dialogs and refuses main-world or immediate preloads`, async (t) => {
+    let history = ORDINARY;
+    const f = await open(transport, { url: ORDINARY, history: () => history });
+    t.after(f.close);
+    history = VAULT;
+    f.tab.status = 'loading';
+    assert.deepEqual(await f.command('Page.enable'), { result: {} });
+    for (const method of ['Page.javascriptDialogOpening', 'Page.javascriptDialogClosed']) {
+      const params = {
+        frameId: 'root',
+        url: ORDINARY + '/private',
+        type: 'prompt',
+        result: true,
+        message: 'private',
+        defaultPrompt: 'private',
+        userInput: 'private',
+      };
+      await f.emit(method, params);
+      const shown = f.published.findLast((e) => e.method === method);
+      assert.ok(shown, method);
+      assert.doesNotMatch(JSON.stringify(shown.params), /private/);
+    }
+    for (const params of [
+      { source: '' },
+      { source: '', worldName: 'utility', runImmediately: true },
+      { source: '', worldName: 'utility', includeCommandLineAPI: true },
+    ])
+      assert.match(
+        (await f.command('Page.addScriptToEvaluateOnNewDocument', params)).error,
+        /slicc: refused:/
+      );
+  });
 }
 
 async function probe(fixture, id, frameId) {

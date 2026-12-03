@@ -31,6 +31,14 @@ declare module '*extension/guard.js' {
     failedUrl: string,
     failedRead: boolean
   ): Frame;
+  export function verifiedErrorRoot(tab: { url?: string }, frame?: Frame): boolean;
+  export function needsSetupHistory(tab: ChromeTab, pageUrl: string, locked: boolean): boolean;
+  export function releaseSetupEvent(
+    pending: Promise<boolean>,
+    current: () => boolean
+  ): Promise<boolean>;
+  export function holdSetupEvent(method: string): boolean;
+  export function setupDialog(method: string): boolean;
   export function matchingFailure(tab: { url?: string }, failed: unknown): boolean;
   export function errorView(tab: ChromeTab): ChromeTab;
   export function errorContentMethod(method: string, failedUrl?: string, params?: Frame): boolean;

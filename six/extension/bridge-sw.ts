@@ -12,7 +12,7 @@ import {
   SLICC_HOSTED_ORIGIN,
   type TargetInfo,
 } from '@slicc/shared-ts';
-import { errorView, matchingFailure } from '../../extension/guard.js';
+import { errorView, verifiedErrorRoot } from '../../extension/guard.js';
 import {
   ABOUT_WRAPPED,
   Bounded,
@@ -122,7 +122,6 @@ function exactTabId(targetId: string): number {
   return tabId;
 }
 
-const ERROR_PAGE = 'chrome-error://chromewebdata/';
 const DISCOVERY_REFUSAL =
   'slicc: refused: the extension bridge does not report target discovery events';
 const AUTO_ATTACH_RELATED_REFUSAL =
@@ -144,12 +143,6 @@ function failuresOf(tabId: number): Bounded<true> {
   return fresh;
 }
 
-function failedView(tabId: number, tab: ChromeTab | undefined): ChromeTab | undefined {
-  if (!tab || !failedBefore(tabId, tab.url)) return tab;
-  const pending = failedBefore(tabId, tab.pendingUrl) ? '' : tab.pendingUrl;
-  return { ...tab, url: ERROR_PAGE, title: '', pendingUrl: pending };
-}
-
 async function confirmFailure(tabId: number, deps: BridgeSwDeps): Promise<void> {
   const tab = await deps.getTab(tabId);
   if (!failedBefore(tabId, tab?.url) && !failedBefore(tabId, tab?.pendingUrl)) return;
@@ -163,11 +156,12 @@ async function confirmFailure(tabId: number, deps: BridgeSwDeps): Promise<void> 
 
 async function protectedNow(tabId: number, deps: BridgeSwDeps): Promise<boolean> {
   const tab = await deps.getTab(tabId);
-  if (!tab || !isProtectedTab(tab)) return false;
-  const frame = await chrome.webNavigation.getFrame?.({ tabId, frameId: 0 }).catch(() => undefined);
-  if (frame?.errorOccurred && matchingFailure(tab, frame.url))
-    return isProtectedTab(errorView(tab));
-  return isProtectedTab(failedView(tabId, tab));
+  if (!tab) return true;
+  if (!isProtectedTab(tab)) return false;
+  const tree = await deps.sendDebuggerCommand(tabId, 'Page.getFrameTree').catch(() => undefined);
+  const root = tree?.['frameTree'] as CDPPayload | undefined;
+  const frame = root?.['frame'] as CDPPayload | undefined;
+  return !verifiedErrorRoot(tab, frame) || isProtectedTab(errorView(tab));
 }
 
 async function guardedTab(params: CDPPayload, deps: BridgeSwDeps): Promise<number> {
@@ -1038,6 +1032,7 @@ async function dispatchCdpCommand(
   const tabId = attachedTab(method, sessionId, state);
 
   if (method === 'Page.bringToFront') {
+    if (await protectedNow(tabId, deps)) throw new Error(PROTECTED_REFUSAL);
     await deps.activateTab(tabId);
   }
   const shield = tabShields.get(tabId);

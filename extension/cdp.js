@@ -18,10 +18,13 @@ import {
   frameContentProtected,
   frameProtected,
   guard,
+  holdSetupEvent,
   lockSetup,
   matchingFailure,
   nativeRootProtected,
+  needsSetupHistory,
   originContentMethod,
+  releaseSetupEvent,
   sealedContentEvent,
   sealedEventParams,
   sealedFailedUrl,
@@ -29,7 +32,9 @@ import {
   sealedMetadata,
   sealedPayload,
   sealedSetup,
+  setupDialog,
   setupLocked,
+  verifiedErrorRoot,
   withholdSetupEvent,
 } from './guard.js';
 import { protectedRules } from './protected-rules.js';
@@ -464,7 +469,7 @@ class Connection {
         )
       )
         return;
-      if (message.method && sealsEvents(tab)) {
+      if (message.method && (sealsEvents(tab) || (tab?.setupLock && setupDialog(message.method)))) {
         const params = sealedEventParams(message.method, message.params);
         if (!params) return;
         message = { ...message, params };
@@ -827,13 +832,7 @@ class Connection {
   async confirmed(tabId) {
     const tab = await readTab(this.api, tabId);
     if (!blocked(tab.url) && !this.failedAt(tabId, tab.url)) return tab;
-    const frame = await this.api.webNavigation
-      ?.getFrame?.({ tabId, frameId: 0 })
-      .catch(() => undefined);
-    const failed = frame?.errorOccurred === true && matchingFailure(tab, frame.url);
-    if (failed) return errorView(tab);
-    if (frame?.errorOccurred !== true) this.state.failed.delete(tabId);
-    return this.view(tab);
+    return (await this.confirmedError(tabId, tab)) ? errorView(tab) : tab;
   }
 
   async observedInfo(tab) {
@@ -1394,9 +1393,7 @@ class Connection {
       if (created) await this.abortAttach(tabId);
       refusal();
     }
-    const viewed = matchingFailure(current, stable.unreachableUrl)
-      ? errorView(current)
-      : this.view(current);
+    const viewed = matchingFailure(current, stable.unreachableUrl) ? errorView(current) : current;
     let seen;
     try {
       seen = await demandTab(viewed);
@@ -1935,11 +1932,8 @@ class Connection {
   async confirmedError(tabId, tab) {
     const url = textOf(tab.url);
     if (!this.failedAt(tabId, url) && !blocked(url)) return false;
-    const tree = await this.send(tabId, 'Page.getFrameTree', {}).catch(() => undefined);
-    const frame = tree?.frameTree?.frame;
-    return (
-      frame?.url === ERROR_PAGE && unfragmented(textOf(frame.unreachableUrl)) === unfragmented(url)
-    );
+    const tree = await frameTree((method, params) => this.send(tabId, method, params));
+    return verifiedErrorRoot(tab, tree?.frameTree?.frame);
   }
 
   async retryTab(tabId, tab, error) {
@@ -2216,41 +2210,48 @@ class Connection {
     return sealedMetadata(method, opened, tab.sealedFailedUrl, tab.residual.has(tab.mainFrameId));
   }
 
-  async refreshSetupLock(tabId, tab, current) {
-    const epoch = tab.epoch;
+  async refreshSetupLock(tabId, tab, current, subscription = false) {
+    const revision = tab.originRevision;
     const probe = Symbol();
     tab.setupProbe = probe;
-    tab.setupLock = true;
     const raw = await readTab(this.api, tabId);
+    if (
+      subscription &&
+      !needsSetupHistory(raw, tab.pageUrl, tab.setupLock || sealsEvents(tab)) &&
+      tab.originRevision === revision &&
+      tab.setupProbe === probe
+    )
+      return true;
     const history = await bounded(
       this.send(tabId, 'Page.getNavigationHistory', {}),
       2000,
       'subscription history'
     ).catch(() => undefined);
     if (this.tabState(tabId) !== tab || this.closed) refusal();
-    if (tab.epoch !== epoch || tab.setupProbe !== probe || (current && !current())) return false;
+    if (tab.originRevision !== revision || tab.setupProbe !== probe || (current && !current()))
+      return false;
     tab.setupLock = setupLocked(raw, history);
     return !tab.setupLock;
   }
 
   subscriptionCheck(tabId, tab) {
     const active = tab.subscriptionCheck;
-    if (active && active.epoch === tab.epoch && active.probe === tab.setupProbe)
+    if (active && active.revision === tab.originRevision && active.probe === tab.setupProbe)
       return active.result;
-    const result = this.refreshSetupLock(tabId, tab).finally(() => {
+    const result = this.refreshSetupLock(tabId, tab, undefined, true).finally(() => {
       if (tab.subscriptionCheck?.result === result) tab.subscriptionCheck = undefined;
     });
-    tab.subscriptionCheck = { epoch: tab.epoch, probe: tab.setupProbe, result };
+    tab.subscriptionCheck = { revision: tab.originRevision, probe: tab.setupProbe, result };
     return result;
   }
 
   async subscribe(tabId, tab, method, params, sessionId) {
     if (!tab) refusal();
     this.checkParams(method, params, tab);
-    await this.subscriptionCheck(tabId, tab);
+    const allowed = await this.subscriptionCheck(tabId, tab);
     if (method === 'Target.setAutoAttach') return {};
     if (method === 'Runtime.enable' || method === 'Runtime.disable')
-      return this.runtimeSwitch(tab, method, sessionId);
+      return this.runtimeSwitch(tab, method, sessionId, allowed);
     if (!this.pageSwitch(tab, method, params, sessionId)) await this.send(tabId, method, params);
     return {};
   }
@@ -2319,13 +2320,14 @@ class Connection {
     }
   }
 
-  runtimeSwitch(tab, method, sessionId) {
+  runtimeSwitch(tab, method, sessionId, allowed = true) {
     if (method === 'Runtime.disable') {
       tab.runtime.delete(sessionId);
       return {};
     }
     if (tab.runtime.has(sessionId)) return {};
     tab.runtime.add(sessionId);
+    if (!allowed) return {};
     for (const context of tab.worlds.visible()) {
       this.post({ method: 'Runtime.executionContextCreated', params: { context }, sessionId });
     }
@@ -3017,6 +3019,17 @@ class Connection {
   }
 
   async publishEvent(tabId, tab, method, p, watched) {
+    const pending = tab.subscriptionCheck;
+    if (pending && !sealsEvents(tab) && holdSetupEvent(method)) {
+      const ok = await releaseSetupEvent(
+        pending.result,
+        () =>
+          this.tabState(tabId) === tab &&
+          pending.revision === tab.originRevision &&
+          pending.probe === tab.setupProbe
+      );
+      if (!ok) return;
+    }
     const unlocking = tab.unlocking;
     if (unlocking && sealedContentEvent(method)) {
       const revision = tab.originRevision;
