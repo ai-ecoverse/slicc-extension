@@ -18,7 +18,6 @@ after(async () => {
 
 const entries = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 let serial = 0;
 

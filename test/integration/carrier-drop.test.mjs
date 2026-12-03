@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 
 const ordinary = 'https://ordinary.test/start';
@@ -23,18 +22,6 @@ globalThis.chrome = {
   storage: { session: { get: async () => ({}), set: async () => {} } },
   runtime: { id: 'fx' },
 };
-
-const bundled = await build({
-  entryPoints: ['six/extension/bridge-sw.ts'],
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'node',
-  define: { __SLICC_EXT_DEV__: 'false' },
-});
-const six = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
-);
 
 function rootTree(url = ordinary, opts = {}) {
   return {
@@ -175,152 +162,16 @@ async function sevenLive(opts = {}) {
   };
 }
 
-async function sixLive(opts = {}) {
-  six.__clearTabShieldsForTest();
-  six.__clearWelcomedLeaderPortsForTest();
-  let tree = opts.tree ?? rootTree();
-  let tabUrl = opts.tabUrl ?? ordinary;
-  const published = [];
-  const listeners = { msg: new Set(), disc: new Set() };
-  const debuggerHandlers = new Set();
-  const priorFrames = chrome.webNavigation.getAllFrames;
-  chrome.webNavigation.getAllFrames = async () => [
-    {
-      frameId: 0,
-      parentFrameId: -1,
-      url: tabUrl,
-      errorOccurred: false,
-      documentId: 'D',
-      documentLifecycle: 'active',
-    },
-  ];
-  const port = {
-    name: 'slicc.cdp-bridge',
-    sender: {
-      origin: 'https://www.sliccy.ai',
-      url: 'https://www.sliccy.ai/?slicc=leader',
-      tab: { id: 99 },
-      frameId: 0,
-      documentId: 'doc',
-    },
-    onMessage: {
-      addListener: (f) => listeners.msg.add(f),
-      removeListener: (f) => listeners.msg.delete(f),
-    },
-    onDisconnect: {
-      addListener: (f) => listeners.disc.add(f),
-      removeListener: () => {},
-    },
-    postMessage: (m) => published.push(m),
-    disconnect: () => {},
-  };
-  const deps = six.buildDefaultBridgeSwDeps({
-    readStoredLeaderTabId: async () => 99,
-    readLeaderKind: async () => 'six',
-    isLeaderDocument: async () => true,
-    tabHasProtectedFrame: async () => false,
-    attachDebugger: async () => true,
-    detachDebugger: async () => {},
-    subscribeDebuggerEvents: (handler) => {
-      debuggerHandlers.add(handler);
-      return () => debuggerHandlers.delete(handler);
-    },
-    queryTabs: async () => [{ id: 1, url: tabUrl, title: 'ok', status: 'complete' }],
-    queryActiveTabId: async () => 1,
-    getTab: async () => ({ id: 1, url: tabUrl, title: 'ok', status: 'complete' }),
-    sendDebuggerCommand: async (_tab, method) => {
-      if (method === 'Page.getFrameTree' || method === 'Page.getResourceTree') return tree;
-      if (method === 'Page.getNavigationHistory') {
-        return {
-          currentIndex: 0,
-          entries: [{ id: 1, url: tabUrl, title: opts.historyTitle ?? 'ok', userTypedURL: tabUrl }],
-        };
-      }
-      if (method === 'Page.createIsolatedWorld') return { executionContextId: 5 };
-      if (method === 'Target.getTargetInfo') {
-        return {
-          targetInfo: {
-            targetId: '1',
-            type: 'page',
-            url: tabUrl,
-            title: opts.historyTitle ?? 'ok',
-            attached: true,
-          },
-        };
-      }
-      return {};
-    },
-  });
-  await six.handleBridgePortConnect(port, deps);
-  const send = async (raw) => {
-    for (const f of listeners.msg) f(raw);
-    for (let i = 0; i < 200; i++) {
-      await new Promise((r) => setTimeout(r, 2));
-      const reply = published.find((m) => m.kind === 'cdp.response' && m.id === raw.id);
-      if (reply) return reply;
-    }
-    return { timeout: true };
-  };
-  await send({ bridge: 1, channelId: 'c', kind: 'handshake.hello' });
-  await new Promise((r) => setTimeout(r, 10));
-  let id = 0;
-  const cdp = (method, params = {}, sessionId) =>
-    send({
-      bridge: 1,
-      channelId: 'c',
-      kind: 'cdp.request',
-      id: ++id,
-      method,
-      params,
-      ...(sessionId ? { sessionId } : {}),
-    });
-  const a = await cdp('Target.attachToTarget', { targetId: '1', flatten: true });
-  const sessionId = a.result.sessionId;
-  await cdp('Page.enable', {}, sessionId);
-  return {
-    sessionId,
-    published,
-    port,
-    setTree: (next) => {
-      tree = next;
-    },
-    setTab: (url) => {
-      tabUrl = url;
-    },
-    fire(method, params) {
-      for (const handler of debuggerHandlers) handler(1, method, params);
-    },
-    async command(method, params = {}) {
-      return cdp(method, params, sessionId);
-    },
-    cut() {
-      six.checkBridgeTabProtection(1, vault);
-    },
-    close() {
-      for (const f of listeners.disc) f();
-      six.__clearTabShieldsForTest();
-      chrome.webNavigation.getAllFrames = priorFrames;
-    },
-  };
-}
-
-function clientEvents(published, before, transport) {
-  if (transport === 'seven') {
-    return published
-      .slice(before)
-      .filter((m) => typeof m.method === 'string' && m.id === undefined);
-  }
-  return published
-    .slice(before)
-    .filter((m) => m.kind === 'cdp.event' && typeof m.method === 'string');
+function clientEvents(published, before) {
+  return published.slice(before).filter((m) => typeof m.method === 'string' && m.id === undefined);
 }
 
 function hasSecret(events) {
   return events.some((m) => JSON.stringify(m).includes('SECRET_TOKEN'));
 }
 
-for (const transport of ['seven', 'six-bridge']) {
-  const open = transport === 'seven' ? sevenLive : sixLive;
+for (const transport of ['seven']) {
+  const open = sevenLive;
 
   test(`${transport}: carrier drops stay ahead of scrub on protected and cut sessions`, async () => {
     const live = await open();
@@ -343,16 +194,14 @@ for (const transport of ['seven', 'six-bridge']) {
       const before = live.published.length;
       live.fire(method, protectedParams);
       await new Promise((r) => setTimeout(r, 10));
-      const dropped = clientEvents(live.published, before, transport).filter(
-        (m) => m.method === method
-      );
+      const dropped = clientEvents(live.published, before).filter((m) => m.method === method);
       assert.equal(dropped.length, 0, `${method} protected must not deliver`);
       assert.equal(hasSecret(dropped), false);
 
       const beforeOrdinary = live.published.length;
       live.fire(method, ordinaryParams);
       await new Promise((r) => setTimeout(r, 10));
-      const ordinaryEvents = clientEvents(live.published, beforeOrdinary, transport).filter(
+      const ordinaryEvents = clientEvents(live.published, beforeOrdinary).filter(
         (m) => m.method === method
       );
       assert.equal(ordinaryEvents.length, 1, `${method} ordinary delivers`);
@@ -371,7 +220,7 @@ for (const transport of ['seven', 'six-bridge']) {
         });
         await new Promise((r) => setTimeout(r, 10));
         assert.equal(
-          clientEvents(live.published, beforeProgress, transport).filter(
+          clientEvents(live.published, beforeProgress).filter(
             (m) => m.method === 'Page.downloadProgress'
           ).length,
           1
@@ -409,7 +258,7 @@ for (const transport of ['seven', 'six-bridge']) {
       headersText: `content-disposition: attachment; filename="${host}.bin"\r\n`,
     });
     await new Promise((r) => setTimeout(r, 10));
-    const childEvents = clientEvents(live.published, beforeChild, transport);
+    const childEvents = clientEvents(live.published, beforeChild);
     assert.equal(
       childEvents.filter((m) => m.method === 'Page.downloadWillBegin').length,
       0,
@@ -444,7 +293,7 @@ for (const transport of ['seven', 'six-bridge']) {
       headersText: 'content-disposition: attachment; filename="report.pdf"\r\n',
     });
     await new Promise((r) => setTimeout(r, 10));
-    const extra = clientEvents(live.published, beforeExtra, transport).filter(
+    const extra = clientEvents(live.published, beforeExtra).filter(
       (m) => m.method === 'Network.responseReceivedExtraInfo'
     );
     assert.equal(extra.length, 1);
@@ -455,17 +304,15 @@ for (const transport of ['seven', 'six-bridge']) {
 
     const beforeHist = live.published.length;
     const history = await live.command('Page.getNavigationHistory');
-    const histResult = transport === 'seven' ? history?.result : (history?.result ?? history);
+    const histResult = history?.result;
     assert.ok(histResult?.entries);
     assert.equal(histResult.entries[0].url, ordinary);
-    assert.equal(clientEvents(live.published, beforeHist, transport).length, 0);
+    assert.equal(clientEvents(live.published, beforeHist).length, 0);
 
-    if (transport === 'seven') {
-      const info = live.conn.info({ id: 1, url: vault, title: host });
-      assert.equal(info.url, origin);
-      assert.equal(info.title, origin);
-      assert.ok(!String(info.title).includes('SECRET_TOKEN'));
-    }
+    const info = live.conn.info({ id: 1, url: vault, title: host });
+    assert.equal(info.url, origin);
+    assert.equal(info.title, origin);
+    assert.ok(!String(info.title).includes('SECRET_TOKEN'));
 
     const beforeMut = live.published.length;
     live.fire('Page.windowOpen', {
@@ -475,9 +322,7 @@ for (const transport of ['seven', 'six-bridge']) {
     });
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(
-      clientEvents(live.published, beforeMut, transport).filter(
-        (m) => m.method === 'Page.windowOpen'
-      ).length,
+      clientEvents(live.published, beforeMut).filter((m) => m.method === 'Page.windowOpen').length,
       0,
       'mutation baseline: protected windowOpen stays dropped'
     );
@@ -488,7 +333,7 @@ for (const transport of ['seven', 'six-bridge']) {
       windowFeatures: 'noopener',
     });
     await new Promise((r) => setTimeout(r, 10));
-    const flipped = clientEvents(live.published, beforeFlip, transport).filter(
+    const flipped = clientEvents(live.published, beforeFlip).filter(
       (m) => m.method === 'Page.windowOpen'
     );
     assert.equal(flipped.length, 1, 'mutation past drop delivers ordinary windowOpen');
@@ -515,19 +360,12 @@ for (const transport of ['seven', 'six-bridge']) {
       state: 'completed',
     });
     await new Promise((r) => setTimeout(r, 10));
-    const cutEvents = clientEvents(live.published, beforeCut, transport);
+    const cutEvents = clientEvents(live.published, beforeCut);
     assert.equal(cutEvents.filter((m) => m.method === 'Page.windowOpen').length, 0);
     assert.equal(cutEvents.filter((m) => m.method === 'Page.downloadWillBegin').length, 0);
     assert.equal(cutEvents.filter((m) => m.method === 'Page.downloadProgress').length, 0);
-    if (transport === 'seven') {
-      const cutCmd = await live.command('Page.getNavigationHistory');
-      assert.match(String(cutCmd?.error ?? ''), /^slicc: refused:/);
-    } else {
-      const snap = six.__bridgePortSnapshotForTest(live.port);
-      assert.ok(!(snap?.sessions ?? []).includes(live.sessionId));
-      const cutCmd = await live.command('Page.getNavigationHistory');
-      assert.ok(cutCmd.error);
-    }
+    const cutCmd = await live.command('Page.getNavigationHistory');
+    assert.match(String(cutCmd?.error ?? ''), /^slicc: refused:/);
 
     live.close();
   });

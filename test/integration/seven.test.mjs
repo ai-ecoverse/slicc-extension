@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { protectedRules } from '../../extension/protected-rules.js';
-import { excludesOf, sevenOf, sixHostsOf } from '../../scripts/build-seven.mjs';
+import { excludesOf, sevenOf } from '../../scripts/build-seven.mjs';
 import { launch } from './chrome.mjs';
 
 const extId = 'akjjllgokmbgpbdbmafpiefnhidlmbgf';
@@ -45,9 +45,9 @@ test('the host pattern, excluded labels and prefixes come from the pinned slicc-
 });
 
 test('every content script carries the catalog excludes and loads a generated gate first', () => {
-  const expected = excludesOf(sevenOf(catalog), sixHostsOf(manifest));
+  const expected = excludesOf(sevenOf(catalog));
   assert.ok(expected.exclude_matches.includes('https://echo.sliccy.ai/*'));
-  assert.ok(!expected.exclude_matches.includes('https://www.sliccy.ai/*'), 'six keeps www');
+  assert.ok(!expected.exclude_matches.includes('https://www.sliccy.ai/*'), 'www keeps seven');
   assert.equal(manifest.content_scripts.length, 2);
   for (const entry of manifest.content_scripts) {
     assert.deepEqual(entry.exclude_matches, expected.exclude_matches);
@@ -58,12 +58,7 @@ test('every content script carries the catalog excludes and loads a generated ga
 
 test('no extension source hand-codes an excluded label list', async () => {
   const dir = new URL('../../extension/', import.meta.url);
-  const generated = new Set([
-    'seven-gate.js',
-    'seven-gate-main.js',
-    'protected-rules.js',
-    'six-sw.js',
-  ]);
+  const generated = new Set(['seven-gate.js', 'seven-gate-main.js', 'protected-rules.js']);
   for (const name of await readdir(dir)) {
     if (!name.endsWith('.js') || generated.has(name)) continue;
     const source = await readFile(new URL(name, dir), 'utf8');

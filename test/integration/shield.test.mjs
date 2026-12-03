@@ -14,11 +14,10 @@ const ordinary = 'https://other.test';
 const targets = { seven: 'https://seven.sliccy.ai', vault: 'https://vault.sliccy.ai' };
 
 const extId = 'akjjllgokmbgpbdbmafpiefnhidlmbgf';
-const leader = 'https://www.sliccy.ai/?slicc=leader';
-const transports = ['seven', 'six-bridge'];
+const transports = ['seven'];
 
 async function client(t, transport = 'seven') {
-  const page = await chrome.visit(t, transport === 'six-bridge' ? leader : slicc);
+  const page = await chrome.visit(t, slicc);
   await page.evaluate(install, transport, extId);
   return page;
 }
@@ -229,25 +228,7 @@ for (const transport of transports) {
         })
       );
       assert.ok(refused.error, 'Target.setAutoAttach is refused');
-      if (transport === 'seven') {
-        assert.match(refused.error, /^slicc: refused: /);
-        return;
-      }
-      const shielded = await page.evaluate(async (start) => {
-        const { targetId, sessionId } = await h.open(start);
-        const answer = await h.attempt(
-          'Target.setAutoAttach',
-          { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
-          sessionId
-        );
-        await h.close(targetId);
-        return answer;
-      }, `${ordinary}/start`);
-      assert.deepEqual(
-        shielded,
-        { result: {} },
-        'the attached session acknowledges setup without exposing a child'
-      );
+      assert.match(refused.error, /^slicc: refused: /);
     });
 
     test(`${transport} C4 iframe: init script runs in a ${ordinary} iframe, never in a ${target} iframe`, async (t) => {
@@ -597,60 +578,6 @@ for (const transport of transports) {
   }
 }
 
-test('six-bridge C6.clear-cookies: Network.clearBrowserCookies and Storage.clearCookies are refused; protected cookie survives; ordinary cookie clears via deleteCookies', async (t) => {
-  const origin = targets.seven;
-  const raw = await chrome.visit(t, `${origin}/cookie?name=c6clear`);
-  assert.ok(
-    await raw.evaluate(() => document.cookie.includes('c6clear')),
-    'protected cookie planted'
-  );
-  const page = await client(t, 'six-bridge');
-  const answer = await page.evaluate(async (ordinary) => {
-    const { targetId, sessionId } = await h.open(`${ordinary}/start`);
-    const set = await h.attempt(
-      'Network.setCookie',
-      { name: 'c6plain', value: 'ok', url: `${ordinary}/` },
-      sessionId
-    );
-    const clearBrowser = await h.attempt('Network.clearBrowserCookies', {}, sessionId);
-    const clearStorage = await h.attempt('Storage.clearCookies', {}, sessionId);
-    const afterRefuse = await h.attempt(
-      'Network.getCookies',
-      { urls: [`${ordinary}/`] },
-      sessionId
-    );
-    const deletePlain = await h.attempt(
-      'Network.deleteCookies',
-      { name: 'c6plain', url: `${ordinary}/` },
-      sessionId
-    );
-    const afterDelete = await h.attempt(
-      'Network.getCookies',
-      { urls: [`${ordinary}/`] },
-      sessionId
-    );
-    await h.close(targetId);
-    return { set, clearBrowser, clearStorage, afterRefuse, deletePlain, afterDelete };
-  }, ordinary);
-  assert.equal(answer.set.error, undefined, 'control setCookie');
-  assert.match(answer.clearBrowser.error ?? '', /^slicc: refused: /, 'Network.clearBrowserCookies');
-  assert.match(answer.clearStorage.error ?? '', /^slicc: refused: /, 'Storage.clearCookies');
-  assert.ok(
-    answer.afterRefuse.result.cookies.some((c) => c.name === 'c6plain'),
-    'ordinary cookie survived the refused clears'
-  );
-  assert.equal(answer.deletePlain.error, undefined, 'control deleteCookies');
-  assert.equal(
-    answer.afterDelete.result.cookies.some((c) => c.name === 'c6plain'),
-    false,
-    'ordinary cookie cleared through deleteCookies'
-  );
-  assert.ok(
-    await raw.evaluate(() => document.cookie.includes('c6clear')),
-    'protected cookie untouched'
-  );
-});
-
 test('browser-wide and origin-keyed commands are refused; the same commands work on an ordinary origin', async (t) => {
   const page = await client(t);
   const answer = await page.evaluate(async (ordinary) => {
@@ -894,12 +821,7 @@ test('S7 createTarget refuses blob: and view-source: URLs over seven and the vau
 });
 
 for (const transport of transports) {
-  const oneSession =
-    transport === 'six-bridge' &&
-    "six's bridge answers a repeat Target.attachToTarget on a tab with the same refcounted session, so one tab never holds two sessions";
-  test(`${transport} C5 two sessions with Fetch on one tab both see an ordinary request in turn; a protected request reaches neither`, {
-    skip: oneSession,
-  }, async (t) => {
+  test(`${transport} C5 two sessions with Fetch on one tab both see an ordinary request in turn; a protected request reaches neither`, async (t) => {
     const page = await client(t, transport);
     const answer = await page.evaluate(async (ordinary) => {
       const { targetId, sessionId } = await h.open(`${ordinary}/start`);

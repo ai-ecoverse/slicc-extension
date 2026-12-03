@@ -62,14 +62,6 @@ const said = {
 const sevenPage = (message) =>
   `<!doctype html><title>seven</title><p>seven os</p><script>if (parent !== window) parent.postMessage(${JSON.stringify(message)}, ${JSON.stringify(panelOrigin)});</script>`;
 
-const fakeSevenWorker = `self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
-self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
-  if (event.request.mode !== 'navigate' || url.pathname !== '/' || url.searchParams.get('slicc') !== 'leader') return;
-  event.respondWith(Response.redirect(new URL('/os/', url).href, 302));
-});`;
-
 function html(response, body, headers = {}) {
   response
     .writeHead(200, {
@@ -113,22 +105,8 @@ function seven(request, response, pathname, searchParams) {
       'x-frame-options': 'SAMEORIGIN',
     });
   }
-  if (pathname === '/fake-seven-sw.js') {
-    response
-      .writeHead(200, {
-        'content-type': 'text/javascript; charset=utf-8',
-        'cache-control': 'no-store',
-      })
-      .end(fakeSevenWorker);
-    return true;
-  }
   if (pathname.startsWith('/preview/')) {
     return html(response, '<!doctype html><title>preview</title><p>agent html</p>');
-  }
-  const retired = cookies.includes('__Host-slicc-six-retired=1');
-  if (pathname === '/' && retired && searchParams.get('slicc') === 'leader') {
-    response.writeHead(302, { location: '/os/', 'cache-control': 'no-store' }).end();
-    return true;
   }
   return false;
 }

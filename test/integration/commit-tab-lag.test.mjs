@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 
 const ordinary = 'https://ordinary.test/recovered';
@@ -15,17 +14,6 @@ const frame = (url) => ({
 });
 const tree = (url) => ({ frameTree: { frame: frame(url) } });
 const event = () => ({ addListener() {}, removeListener() {} });
-const bundled = await build({
-  entryPoints: ['six/extension/cdp-shield.ts'],
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'node',
-});
-const { TabShield, Bounded } = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
-);
-
 async function fixture(transport) {
   let shown = ordinary;
   let reads = 0;
@@ -64,7 +52,7 @@ async function fixture(transport) {
   let start;
   let control;
   let attempt;
-  if (transport === 'seven') {
+  {
     const connection = listen(
       {
         name: 'slicc-fetch',
@@ -128,45 +116,6 @@ async function fixture(transport) {
       connection.closed = false;
       connection.close();
     };
-  } else {
-    const failedDocuments = new Bounded(200);
-    failedDocuments.set(protectedUrl, true);
-    const shield = new TabShield(
-      send,
-      () => {},
-      failedDocuments,
-      readTab,
-      async () => frames()
-    );
-    await shield.install();
-    control = { shield, failedDocuments };
-    const retry = shield.retryShown.bind(shield);
-    shield.retryShown = (...args) => {
-      retryCalls += 1;
-      return retry(...args);
-    };
-    commit = (url) => shield.onEvent('Page.frameNavigated', { frame: frame(url) });
-    start = () => shield.onEvent('Page.frameStartedLoading', { frameId: 'ROOT' });
-    commit(ordinary);
-    matching = () => {
-      shield.frames.set('ROOT', [protectedUrl, new URL(protectedUrl).origin]);
-    };
-    command = (method = 'Page.getLayoutMetrics', params = {}) =>
-      shield.command(method, params, send);
-    attempt = async (method, params = {}) => {
-      let message;
-      try {
-        message = { id: 991, result: await command(method, params) };
-      } catch (error) {
-        message = { id: 991, error: String(error.message) };
-      }
-      published.push(message);
-      return message;
-    };
-    owner = () => {
-      shield.forwarded.set('owned', true);
-      shield.pausedUrls.set('owned', ordinary);
-    };
   }
   shown = protectedUrl;
   return {
@@ -182,14 +131,13 @@ async function fixture(transport) {
       onForward = next;
     },
     hint(url) {
-      if (transport === 'seven') control.tab.pageUrl = url;
-      else control.shield.frames.set('ROOT', [url]);
+      control.tab.pageUrl = url;
     },
     pending() {
-      (control.tab ?? control.shield).pendingFrames.add('ROOT');
+      control.tab.pendingFrames.add('ROOT');
     },
     started() {
-      (control.tab ?? control.shield).startedFrames.add('ROOT');
+      control.tab.startedFrames.add('ROOT');
     },
     start,
     commit,
@@ -219,7 +167,7 @@ async function fixture(transport) {
   };
 }
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: stock setup stays active through history lock, ordinary recovery and protected Back`, async (t) => {
     const f = await fixture(transport);
     t.after(f.close);
@@ -227,8 +175,7 @@ for (const transport of ['seven', 'six-bridge']) {
     f.reset(() => ({ id: 1, url: ordinary, status: 'loading' }));
     f.history(() => ({ currentIndex: 0, entries: [{ id: 1, url: current }] }));
     const emit = async (method, params) => {
-      if (transport === 'seven') await f.control.connection.onEvent({ tabId: 1 }, method, params);
-      else for (const row of await f.control.shield.onEvent(method, params)) f.published.push(row);
+      await f.control.connection.onEvent({ tabId: 1 }, method, params);
     };
     for (const method of [
       'Runtime.enable',
@@ -542,19 +489,6 @@ for (const transport of ['seven', 'six-bridge']) {
       assert.equal(f.retries(), 0);
       assert.equal(f.historyReads(), 1);
       assert.equal(f.forwarded.filter((method) => method === 'Page.enable').length, 0);
-    });
-  } else {
-    test('six-bridge: blocked during the wait is not forwarded', async (t) => {
-      const f = await fixture(transport);
-      t.after(f.close);
-      f.reset((reads) => {
-        if (reads === 2) f.control.shield.blockedFlag = true;
-        return { id: 1, url: reads === 1 ? protectedUrl : ordinary, status: 'complete' };
-      });
-      await assert.rejects(f.command(), /^Error: slicc: refused:/);
-      assert.equal(f.reads(), 2);
-      assert.equal(f.retries(), 1);
-      assert.equal(f.forwarded.filter((method) => method === 'Page.getLayoutMetrics').length, 0);
     });
   }
 

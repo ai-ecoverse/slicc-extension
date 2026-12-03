@@ -12,7 +12,6 @@ after(() => chrome?.close());
 
 const entry = {
   seven: 'https://seven.sliccy.ai/frames',
-  'six-bridge': 'https://www.sliccy.ai/?frames&slicc=leader',
 };
 const ordinary = 'https://ordinary.test/';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -174,7 +173,7 @@ async function exercise(sw, page, url, label, created, visible) {
   return sessionId;
 }
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: driving tabs and windows never hides seven's tab, only an explicit activate does`, async (t) => {
     const url = `${entry[transport]}${entry[transport].includes('?') ? '&' : '?'}run=${Date.now()}`;
     const page = await chrome.visit(t, url);
@@ -248,7 +247,7 @@ const popups = [
   ],
 ];
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: a driven page's popups and target=_blank links open behind seven's tab`, async (t) => {
     const url = `${entry[transport]}${entry[transport].includes('?') ? '&' : '?'}run=${Date.now()}`;
     const page = await chrome.visit(t, url);
@@ -286,7 +285,7 @@ for (const transport of ['seven', 'six-bridge']) {
   });
 }
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: a client cannot minimize seven's window, and may minimize a window seven is not in`, async (t) => {
     const url = `${entry[transport]}${entry[transport].includes('?') ? '&' : '?'}run=${Date.now()}`;
     const page = await chrome.visit(t, url);
@@ -317,18 +316,6 @@ for (const transport of ['seven', 'six-bridge']) {
       'Browser.setWindowBounds timed out',
       `${transport}: the refusal is an answer, not a stall`
     );
-    if (transport === 'six-bridge')
-      assert.equal(
-        answer.error,
-        "slicc: refused: minimizing the window that holds SLICC's tab would hide it"
-      );
     await front(sw, page, url, `${transport} minimizing seven's window`);
-    if (transport !== 'six-bridge') return;
-    const win = await ok(page, 'Target.createTarget', { url: 'about:blank', newWindow: true });
-    opened.push(win.targetId);
-    const { windowId } = await ok(page, 'Browser.getWindowForTarget', { targetId: win.targetId });
-    assert.notEqual(windowId, own);
-    await ok(page, 'Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
-    await front(sw, page, url, `${transport} minimized other window`);
   });
 }

@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { argv, cwd } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { stampPageVersion } from './page-version.mjs';
@@ -19,6 +19,7 @@ const outDir = join(root, 'artifacts');
 const zipPath = join(outDir, 'slicc-extension.zip');
 const stage = mkdtempSync(join(tmpdir(), 'slicc-extension-pack-'));
 const version = argv[2];
+const stale = new Set(['six-sw.js', 'secrets.js', 'seven.js']);
 const parts = version?.split('.') ?? [];
 const valid =
   parts.length <= 4 &&
@@ -30,16 +31,10 @@ if (version !== undefined && !valid) {
 
 cpSync(join(root, 'extension'), stage, {
   recursive: true,
-  filter: (path) => !path.includes('_metadata'),
+  filter: (path) => !path.includes('_metadata') && !stale.has(basename(path)),
 });
 const files = readdirSync(stage, { recursive: true });
-for (const entry of [
-  'guard.js',
-  'protected.mjs',
-  'init-guard.js',
-  'protected-rules.js',
-  'six-sw.js',
-]) {
+for (const entry of ['guard.js', 'protected.mjs', 'init-guard.js', 'protected-rules.js']) {
   if (!files.includes(entry)) {
     rmSync(stage, { recursive: true, force: true });
     throw new Error(`pack: missing guard file ${entry}`);

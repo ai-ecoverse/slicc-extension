@@ -12,7 +12,6 @@ after(() => chrome?.close());
 
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 
 async function client(t, transport) {
@@ -86,7 +85,7 @@ async function alive() {
 const refusal =
   /^slicc: refused: this paused body was already read in another mode\. Continue using the first mode\.$/;
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport} getResponseBody then takeResponseBodyAsStream on one held request is refused and Chrome survives`, async (t) => {
     const page = await client(t, transport);
     const run = await held(page, ['Fetch.getResponseBody', 'Fetch.takeResponseBodyAsStream']);

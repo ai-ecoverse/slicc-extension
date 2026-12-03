@@ -3,16 +3,14 @@ import { after, before, test } from 'node:test';
 import { launch } from './chrome.mjs';
 import { install } from './client.mjs';
 
-const transports = ['seven', 'six-bridge'];
+const transports = ['seven'];
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const extId = 'akjjllgokmbgpbdbmafpiefnhidlmbgf';
 const SEVEN_AUTO = 'slicc: refused: Target.setAutoAttach is not supported: attach to each target';
 const SEVEN_RELATED =
   'slicc: refused: Target.autoAttachRelated is not supported: attach to each target';
-const SIX_SESSIONLESS = 'No tab attached for sessionId: (none). Attach to a target first.';
 const AUTO = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
 const AUTO_OFF = { autoAttach: false, waitForDebuggerOnStart: false, flatten: true };
 const WORKER = `chrome-extension://${extId}/background.js`;
@@ -114,7 +112,7 @@ for (const transport of transports) {
     assertRoute(version.result);
   });
 
-  test(`${transport} Browser.getVersion on a session answers locally with slicc.route (replaces chrome.debugger -32601 on six)`, async (t) => {
+  test(`${transport} Browser.getVersion on a session answers locally with slicc.route`, async (t) => {
     const page = await client(t, transport);
     const version = await page.evaluate(async () => {
       const { targetId, sessionId } = await h.open('https://ordinary.test/start');
@@ -171,12 +169,7 @@ for (const transport of transports) {
     );
     assert.deepEqual(answer.onSession, { result: {} });
     assert.deepEqual(answer.offSession, { result: {} });
-    if (transport === 'seven') {
-      assert.equal(answer.sessionless.error, SEVEN_AUTO);
-      assert.equal(answer.related.error, SEVEN_RELATED);
-      return;
-    }
-    assert.equal(answer.sessionless.error, SIX_SESSIONLESS);
-    assert.equal(answer.related.error, SIX_SESSIONLESS);
+    assert.equal(answer.sessionless.error, SEVEN_AUTO);
+    assert.equal(answer.related.error, SEVEN_RELATED);
   });
 }

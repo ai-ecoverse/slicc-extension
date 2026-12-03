@@ -13,7 +13,6 @@ after(() => chrome?.close());
 
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const METHODS = [
   'DOM.getDocument',
@@ -227,7 +226,7 @@ async function markVault(session) {
   assert.ok(text.includes(MARK), 'marker injected into the vault iframe');
 }
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: an ordinary blob document answers content commands`, async (t) => {
     const page = await client(t, transport);
     const { targetId, session } = await open(page, `https://ordinary.test/doc?n=b${++serial}`);
