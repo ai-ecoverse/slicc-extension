@@ -1865,6 +1865,7 @@ export class TabShield {
   private setupLock = false;
   private unlocking: Promise<void> | undefined;
   private setupProbe = 0;
+  private subscriptionCheck: { epoch: number; probe: number; result: Promise<boolean> } | undefined;
   private readonly sealedChildren = new Set<string>();
 
   get sealedEvents(): boolean {
@@ -2153,10 +2154,21 @@ export class TabShield {
     return !this.setupLock;
   }
 
+  private checkSubscription(): Promise<boolean> {
+    const active = this.subscriptionCheck;
+    if (active && active.epoch === this.epoch && active.probe === this.setupProbe)
+      return active.result;
+    const result = this.refreshSetupLock().finally(() => {
+      if (this.subscriptionCheck?.result === result) this.subscriptionCheck = undefined;
+    });
+    this.subscriptionCheck = { epoch: this.epoch, probe: this.setupProbe, result };
+    return result;
+  }
+
   private async subscribe(method: string, input: CDPPayload, forward: Send): Promise<CDPPayload> {
     this.admitUrls(method, input);
     this.admitWorlds(method, input);
-    await this.refreshSetupLock();
+    await this.checkSubscription();
     if (
       [
         'Runtime.enable',

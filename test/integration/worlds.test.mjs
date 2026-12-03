@@ -484,6 +484,52 @@ for (const transport of transports) {
     await page.evaluate((targetId) => h.close(targetId), targetId);
   });
 
+  test(`${transport}: concurrent Runtime and Network setup replays the current ordinary default context`, async (t) => {
+    const page = await client(t, transport);
+    const origin = 'https://ordinary.test';
+    const targetId = await opened(page, origin + '/doc?n=concurrent-setup-' + transport);
+    try {
+      const session = await attached(page, targetId);
+      const report = await page.evaluate(
+        async ([session, origin]) => {
+          const start = h.events.length;
+          const commands = await Promise.all(
+            ['Runtime.enable', 'Network.enable'].map((m) => h.attempt(m, {}, session))
+          );
+          const contexts = () =>
+            h.events
+              .slice(start)
+              .filter(
+                (e) => e.sessionId === session && e.method === 'Runtime.executionContextCreated'
+              )
+              .map((e) => e.params.context);
+          const owner = await h.until(() =>
+            contexts().find((c) => c.auxData?.isDefault === true && c.origin === origin)
+          );
+          return {
+            commands,
+            owner: !!owner,
+            foreign: contexts().some((c) => c.origin.startsWith('chrome-extension:')),
+            answer:
+              owner &&
+              (await h.attempt(
+                'Runtime.evaluate',
+                { expression: '6 * 7', contextId: owner.id, returnByValue: true },
+                session
+              )),
+          };
+        },
+        [session, origin]
+      );
+      assert.deepEqual(report.commands, [{ result: {} }, { result: {} }]);
+      assert.equal(report.foreign, false);
+      assert.ok(report.owner, 'concurrent enables deliver the existing default world');
+      assert.equal(report.answer.result?.result?.value, 42);
+    } finally {
+      await page.evaluate((id) => h.close(id), targetId);
+    }
+  });
+
   test(`${transport} two client sessions on one tab each get their own Runtime state and replay of visible contexts`, async (t) => {
     const page = await client(t, transport);
     await page.evaluate(() => {

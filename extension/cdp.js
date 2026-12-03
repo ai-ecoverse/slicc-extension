@@ -2233,10 +2233,21 @@ class Connection {
     return !tab.setupLock;
   }
 
+  subscriptionCheck(tabId, tab) {
+    const active = tab.subscriptionCheck;
+    if (active && active.epoch === tab.epoch && active.probe === tab.setupProbe)
+      return active.result;
+    const result = this.refreshSetupLock(tabId, tab).finally(() => {
+      if (tab.subscriptionCheck?.result === result) tab.subscriptionCheck = undefined;
+    });
+    tab.subscriptionCheck = { epoch: tab.epoch, probe: tab.setupProbe, result };
+    return result;
+  }
+
   async subscribe(tabId, tab, method, params, sessionId) {
     if (!tab) refusal();
     this.checkParams(method, params, tab);
-    await this.refreshSetupLock(tabId, tab);
+    await this.subscriptionCheck(tabId, tab);
     if (method === 'Target.setAutoAttach') return {};
     if (method === 'Runtime.enable' || method === 'Runtime.disable')
       return this.runtimeSwitch(tab, method, sessionId);
