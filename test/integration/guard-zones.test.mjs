@@ -521,6 +521,33 @@ for (const [transport, open] of Object.entries(transports)) {
     }
   });
 
+  test(`${transport}: a DOMStorage id with an empty storage key is judged by its security origin, as Chrome reads it`, async () => {
+    const live = await open();
+    try {
+      for (const [storageId, refused] of [
+        [{ securityOrigin: 'https://ordinary.test', storageKey: '', isLocalStorage: true }, false],
+        [{ securityOrigin: 'https://vault.sliccy.ai', storageKey: '', isLocalStorage: true }, true],
+        [
+          { securityOrigin: 'https://ordinary.test', storageKey: 'bad', isLocalStorage: true },
+          true,
+        ],
+        [{ storageKey: '', isLocalStorage: true }, true],
+      ]) {
+        const at = live.sent.length;
+        const reply = await live.send('DOMStorage.getDOMStorageItems', { storageId }, live.session);
+        const label = JSON.stringify(storageId);
+        assert.equal(reply.error !== undefined, refused, `${label}: ${reply.error}`);
+        const forwarded = live.sent
+          .slice(at)
+          .filter((row) => row.method === 'DOMStorage.getDOMStorageItems')
+          .map((row) => row.params.storageId);
+        assert.deepEqual(forwarded, refused ? [] : [storageId], label);
+      }
+    } finally {
+      live.close();
+    }
+  });
+
   test(`${transport}: the in-page init-script guard refuses exactly the zone-protected hosts`, async () => {
     const live = await open();
     try {

@@ -116,17 +116,19 @@ test('old and engine target, cookie and partition decisions', () => {
   for (const { domain } of vectors.cookieDomains) {
     assert.equal(current.cookieDomain(domain), old.cookieDomain(domain), domain);
   }
-  for (const { key } of vectors.storageKeys) {
+  for (const { key, role, protected: want } of vectors.storageKeys) {
     const before = old.storageKey(key);
     const after = current.storageKey(key).protected;
+    assert.equal(after, want, key);
     const changed = key.replace(/(^|\^0)ws(s?):/gi, '$1http$2:');
     const ws = changed !== key && old.storageKey(changed);
     const reason =
       !before &&
       (ws
         ? 'WebSocket ownership now also applies to storage keys'
-        : key.split('^').some((part, i) => current.unparseable(i ? part.slice(1) : part)) &&
-          'read-only protective fallback');
+        : role === 'unparseable'
+          ? 'strict Chromium StorageKey grammar: a malformed key is protected'
+          : role === 'extra' && 'a ^0 site covers the configured extra origins it contains');
     compare(before, after, reason, key);
   }
 });
