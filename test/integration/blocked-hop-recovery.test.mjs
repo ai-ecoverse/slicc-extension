@@ -163,12 +163,44 @@ async function row(t, chrome, site, transport, variant, ownClient = false) {
       await assert.rejects(session.evaluate('document.title'), /slicc: refused:/);
       const tree = await client.send('Page.getFrameTree', {}, session.sessionId);
       redacted(tree, site.protectedUrl);
+      const subscribed = variant === 'subscribed';
+      if (subscribed) {
+        await client.send('Runtime.enable', {}, session.sessionId);
+        const replay = await page.evaluate(
+          (id) =>
+            h.events.some(
+              (e) => e.sessionId === id && e.method === 'Runtime.executionContextCreated'
+            ),
+          session.sessionId
+        );
+        assert.equal(replay, false, 'no world replay on the failed document');
+      }
       await session.navigate(`${site.url}/destination`);
       await settled(chrome, raw.sessionId, `${site.url}/destination`);
       assert.equal(await session.evaluate('document.title'), 'Recovered ordinary tab');
       assert.ok(
         JSON.stringify(await session.accessibilitySnapshot()).includes('Recovered ordinary tab')
       );
+      if (subscribed) {
+        const recovered = await page.evaluate(
+          ([id, origin]) =>
+            h.until(() =>
+              h.events.some(
+                (e) =>
+                  e.sessionId === id &&
+                  e.method === 'Runtime.executionContextCreated' &&
+                  e.params.context.origin === origin &&
+                  e.params.context.auxData?.isDefault === true
+              )
+            ),
+          [session.sessionId, site.url]
+        );
+        assert.equal(
+          recovered,
+          true,
+          'the original Runtime subscription announces the recovered default world'
+        );
+      }
       return;
     }
     if (variant === 'direct') {
@@ -270,6 +302,9 @@ test('a blocked hop tab recovers', { timeout: 180000 }, async (t) => {
         await t.test(`${transport} ${variant}`, (t) => row(t, chrome, site, transport, variant));
       await t.test(`${transport} package client`, (t) =>
         row(t, chrome, site, transport, 'hop', true)
+      );
+      await t.test(`${transport} package client subscribed on the failed document`, (t) =>
+        row(t, chrome, site, transport, 'subscribed', true)
       );
     }
   } finally {

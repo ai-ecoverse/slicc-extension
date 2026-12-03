@@ -2968,17 +2968,6 @@ class Connection {
     return true;
   }
 
-  async routeEvent(tabId, tab, method, p) {
-    const unlocking = tab.unlocking;
-    if (unlocking && sealedContentEvent(method)) {
-      const revision = tab.originRevision;
-      await unlocking;
-      if (this.tabState(tabId) !== tab || tab.originRevision !== revision) return;
-    }
-    if (this.projectFailedRead(tabId, tab, method, p)) return;
-    return this.trackEvent(tabId, tab, method, p);
-  }
-
   async releaseSetupLock(tabId, tab, frame) {
     if (tab.setupLock && !frame.parentId && !frameContentProtected(frame)) {
       const loader = frame.loaderId;
@@ -2997,7 +2986,8 @@ class Connection {
     }
   }
 
-  async trackEvent(tabId, tab, method, p) {
+  async routeEvent(tabId, tab, method, p) {
+    if (this.projectFailedRead(tabId, tab, method, p)) return;
     if (['Network.loadingFinished', 'Network.loadingFailed'].includes(method)) {
       tab.networkStreams.end(textOf(p.requestId));
     }
@@ -3023,6 +3013,16 @@ class Connection {
     this.debuggerGate.revoke(tabId);
     const recovery = this.afterWatch(tabId, tab, method, p, watched);
     if (recovery !== undefined) await recovery;
+    return this.publishEvent(tabId, tab, method, p, watched);
+  }
+
+  async publishEvent(tabId, tab, method, p, watched) {
+    const unlocking = tab.unlocking;
+    if (unlocking && sealedContentEvent(method)) {
+      const revision = tab.originRevision;
+      await unlocking;
+      if (this.tabState(tabId) !== tab || tab.originRevision !== revision) return;
+    }
     if (debuggerDomain(method)) {
       await this.debuggerGate.event(tabId, method, p);
       return;
