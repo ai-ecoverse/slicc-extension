@@ -147,6 +147,13 @@ export class Worlds {
     this.ids.set(id, { hidden: false, context: undefined });
   }
 
+  retireFrame(frameId: string): void {
+    for (const [id, entry] of this.ids) {
+      const aux = entry.context?.['auxData'];
+      if (entry.hidden && isObj(aux) && aux['frameId'] === frameId) this.remove(id);
+    }
+  }
+
   remove(id: unknown): boolean {
     if (typeof id !== 'number') return false;
     if (this.ids.get(id)?.hidden) {

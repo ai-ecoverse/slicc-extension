@@ -392,6 +392,8 @@ interface DocumentRef {
 }
 
 class DocumentBindings {
+  constructor(private readonly worlds: Worlds) {}
+
   readonly frames = new Map<string, DocumentRef>();
   readonly contexts = new Map<number, DocumentRef>();
   readonly handles = new Map<string, DocumentRef | undefined>();
@@ -414,6 +416,8 @@ class DocumentBindings {
     const id = str(frame['id']);
     const loaderId = str(frame['loaderId']);
     if (id !== undefined && loaderId !== undefined) {
+      const prior = this.frames.get(id);
+      if (prior?.loaderId && loaderId && prior.loaderId !== loaderId) this.worlds.retireFrame(id);
       this.frames.set(id, { frameId: id, loaderId });
     }
   }
@@ -1848,7 +1852,7 @@ export class TabShield {
   private readonly hops = new Bounded<Hop>(500);
   private readonly reroutes = new Map<string, (allowed: boolean) => void>();
   private readonly worlds = new Worlds();
-  private readonly documents = new DocumentBindings();
+  private readonly documents = new DocumentBindings(this.worlds);
   private readonly pendingFrames = new Set<string>();
   private readonly startedFrames = new Set<string>();
   private pageObserved = false;
@@ -3282,8 +3286,11 @@ export class TabShield {
       return this.commitNavigated(params['frame']);
     }
     if (method === 'Runtime.executionContextDestroyed') {
-      this.documents.contexts.delete(params['executionContextId'] as number);
-      return this.worlds.remove(params['executionContextId']);
+      const id = params['executionContextId'] as number;
+      const unique = str(params['executionContextUniqueId']);
+      if (unique && this.documents.contexts.get(id)?.uniqueId !== unique) return true;
+      this.documents.contexts.delete(id);
+      return this.worlds.remove(id);
     }
     if (method === 'Runtime.executionContextsCleared') {
       this.documents.contexts.clear();

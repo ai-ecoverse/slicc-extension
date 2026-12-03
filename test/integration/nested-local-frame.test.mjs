@@ -423,26 +423,25 @@ for (const transport of ['seven', 'six-bridge']) {
   });
 
   if (transport === 'six-bridge')
-    test('Six rebinds a recovered ordinary default context by its new unique ID', async (t) => {
+    test('Six rebinds a reused numeric ID on a cross-process commit without a contexts-cleared event', async (t) => {
       const f = await open(transport, rootOnly());
       t.after(f.close);
       await errorCommit(f, VAULT, 'sealed');
       await f.emit('Runtime.executionContextCreated', {
         context: {
-          id: 7,
+          id: 5,
           uniqueId: 'old-extension',
           origin: 'chrome-extension://fixture',
           name: 'foreign',
           auxData: { isDefault: false, frameId: 'root' },
         },
       });
-      await f.emit('Runtime.executionContextsCleared', {});
       const root = rootOnly();
       f.setTree(root);
       await f.emit('Page.frameNavigated', { frame: root.frame });
       await f.emit('Runtime.executionContextCreated', {
         context: {
-          id: 7,
+          id: 5,
           uniqueId: 'root-context',
           origin: 'https://ordinary.test',
           name: '',
@@ -452,7 +451,18 @@ for (const transport of ['seven', 'six-bridge']) {
       assert.ok(
         f.hit('Runtime.executionContextCreated', (p) => p.context?.uniqueId === 'root-context')
       );
-      const input = { expression: '6 * 7', contextId: 7, returnByValue: true };
+      await f.emit('Runtime.executionContextDestroyed', {
+        executionContextId: 5,
+        executionContextUniqueId: 'old-extension',
+      });
+      assert.equal(
+        f.hit(
+          'Runtime.executionContextDestroyed',
+          (p) => p.executionContextUniqueId === 'old-extension'
+        ),
+        false
+      );
+      const input = { expression: '6 * 7', contextId: 5, returnByValue: true };
       assert.equal((await f.command('Runtime.evaluate', input)).result?.result?.value, 42);
       const hidden = await f.command('Runtime.evaluate', {
         expression: '1',
