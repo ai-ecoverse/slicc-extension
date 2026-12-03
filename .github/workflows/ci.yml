@@ -16,7 +16,7 @@ permissions:
   attestations: write
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -50,6 +50,7 @@ jobs:
         test/integration/cdp-debugger-settling.test.mjs
         test/integration/error-frame-reply.test.mjs
         test/integration/child-document-response.test.mjs
+        test/integration/ci-concurrency.test.mjs
         test/integration/commit-tab-lag.test.mjs
         test/integration/content-check-cost.test.mjs
         test/integration/cors.test.mjs
