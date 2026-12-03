@@ -25,6 +25,8 @@ import {
   sealedFailedUrl,
   sealedInfo,
   sealedMetadata,
+  sealedPayload,
+  sealedSetup,
 } from './guard.js';
 import { protectedRules } from './protected-rules.js';
 import {
@@ -175,6 +177,10 @@ function textOf(value) {
 
 function refusal() {
   throw new Error(protectedRules.refusal);
+}
+
+function sealedRoot(tab) {
+  return tab.sealedFailedUrl || tab.residual.has(tab.mainFrameId);
 }
 
 function sealsEvents(tab) {
@@ -1287,6 +1293,7 @@ class Connection {
         pageObserved: false,
         runtime: new Set(),
         requests: new Map(),
+        sealedRequests: new Map(),
         fetchOwners: new Map(),
         requestOwners: new Map(),
         networkStreams: new NetworkStreams(anyProtected),
@@ -1735,7 +1742,7 @@ class Connection {
 
   async check(method, params, tabId, sessionId) {
     const tab = this.tabState(tabId);
-    if (tab.residual.size && originContentMethod(method))
+    if (tab.residual.size && originContentMethod(method, params))
       await this.checkOriginRead(tabId, tab, params.frameId);
     this.checkParams(method, params, tab);
     if (method === 'Page.navigateToHistoryEntry') {
@@ -1746,11 +1753,13 @@ class Connection {
     if (FETCH_ANSWERS.has(method) || FETCH_READS.has(method)) {
       this.checkPaused(tab, method, params, sessionId);
     } else if (bodyMethod(method)) {
-      const known = tab.requests.get(textOf(requestKey(params)));
+      const key = textOf(requestKey(params));
+      if (tab.sealedRequests.has(key)) refusal();
+      const known = tab.requests.get(key);
       if (known === true) refusal();
       if (known !== false) throw new Error(UNSEEN);
     }
-    await this.checkContent(tabId, method, params);
+    if (!(sealedRoot(tab) && sealedSetup(method))) await this.checkContent(tabId, method, params);
     if (ERROR_PAGE_READS.has(method)) await this.checkErrorPage(tabId);
     if (
       (method === 'IO.read' || method === 'IO.close') &&
@@ -1971,7 +1980,7 @@ class Connection {
     const confirmed = !replying && (await this.confirmedError(tabId, raw));
     if (
       !replying &&
-      errorContentMethod(method, raw.url) &&
+      errorContentMethod(method, raw.url, params) &&
       (tab?.sealedFailedUrl ||
         (confirmed && frameContentProtected({ url: ERROR_PAGE, unreachableUrl: raw.url })))
     )
@@ -2149,10 +2158,7 @@ class Connection {
       return this.answer(tabId, method, params);
     }
     const forwarded = outgoing(message, params);
-    if (['Runtime.enable', 'Runtime.disable'].includes(method)) {
-      return this.runtimeSwitch(tab, method, sessionId);
-    }
-    if (this.pageSwitch(tab, method, params, sessionId)) return {};
+    if (await this.subscription(tabId, tab, method, params, sessionId, forwarded)) return {};
     const about = method === 'Page.navigate' ? aboutUrl(params.url) : undefined;
     if (about) return this.openBlank(tabId, params, about);
     if (method === 'Page.bringToFront') await activate(this.api, tabId);
@@ -2177,6 +2183,18 @@ class Connection {
     return sealedMetadata(method, opened, tab.sealedFailedUrl, tab.residual.has(tab.mainFrameId));
   }
 
+  async subscription(tabId, tab, method, params, sessionId, forwarded) {
+    if (['Runtime.enable', 'Runtime.disable'].includes(method)) {
+      this.runtimeSwitch(tab, method, sessionId);
+      return true;
+    }
+    if (this.pageSwitch(tab, method, params, sessionId)) return true;
+    if (!sealedRoot(tab) || !sealedSetup(method)) return false;
+    await this.admit(tabId, tab, method, params, sessionId);
+    await this.send(tabId, method, forwarded);
+    return true;
+  }
+
   pageSwitch(tab, method, params, sessionId) {
     if (method === 'Page.enable' || method === 'Page.disable') {
       if (method === 'Page.enable') tab.page.add(sessionId);
@@ -2198,8 +2216,8 @@ class Connection {
     if (this.state.cut.has(sessionId)) refusal();
     const tab = this.tabState(tabId);
     if (
-      (tab.sealedFailedUrl || tab.residual.has(tab.mainFrameId)) &&
-      errorContentMethod(method) &&
+      sealedRoot(tab) &&
+      errorContentMethod(method, undefined, params) &&
       !FETCH_ANSWERS.has(method)
     )
       refusal();
@@ -2689,7 +2707,7 @@ class Connection {
         loaderId: textOf(frame.loaderId),
         unreachableUrl: '',
       };
-      if (isProtected || this.leaves(tab, url)) {
+      if ((!tab.residual.has(frame.id) && isProtected) || this.leaves(tab, url)) {
         this.release(tabId);
         return true;
       }
@@ -2872,7 +2890,29 @@ class Connection {
     } catch {}
   }
 
+  projectFailedRead(tabId, tab, method, p) {
+    if (
+      !sealedPayload(
+        method,
+        p,
+        tab.mainFrameId,
+        tab.residual.has(tab.mainFrameId),
+        tab.sealedRequests
+      )
+    )
+      return false;
+    if (typeof p.requestId === 'string') tab.requests.set(p.requestId, true);
+    const projected = sealedEventParams(method, p);
+    if (projected) this.broadcast(tabId, method, projected);
+    return true;
+  }
+
   async routeEvent(tabId, tab, method, p) {
+    if (this.projectFailedRead(tabId, tab, method, p)) return;
+    return this.trackEvent(tabId, tab, method, p);
+  }
+
+  async trackEvent(tabId, tab, method, p) {
     if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
       tab.networkStreams.end(textOf(p.requestId));
     }

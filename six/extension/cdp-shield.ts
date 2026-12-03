@@ -14,6 +14,8 @@ import {
   sealedFailedUrl,
   sealedInfo,
   sealedMetadata,
+  sealedPayload,
+  sealedSetup,
 } from '../../extension/guard.js';
 import {
   boundIds,
@@ -1823,6 +1825,7 @@ interface ContentTree {
 
 export class TabShield {
   private readonly requests = new Bounded<boolean>(5000);
+  private readonly sealedRequests = new Bounded<boolean>(5000);
   private readonly fetchOwners = new Bounded<boolean>(5000);
   private readonly requestOwners = new Bounded<boolean>(5000);
   private readonly held = new Bounded<ShieldEvent[]>(500);
@@ -2057,16 +2060,7 @@ export class TabShield {
     if (this.blockedFlag) refuse(PROTECTED_RULES.refusal);
     await this.gate(method, input);
     await this.admit(method, input);
-    if (
-      [
-        'Runtime.enable',
-        'Runtime.disable',
-        'Page.enable',
-        'Page.disable',
-        'Page.setLifecycleEventsEnabled',
-      ].includes(method)
-    )
-      return {};
+    if (await this.subscription(method, input, params, forward)) return {};
     const about = method === 'Page.navigate' ? aboutUrl(input['url']) : undefined;
     if (about) return this.openBlank(input, about);
     const rewritten = this.rewrite(method, input);
@@ -2120,6 +2114,28 @@ export class TabShield {
       this.sealedFailedUrl,
       this.residual.has(this.mainFrameId)
     );
+  }
+
+  private async subscription(
+    method: string,
+    input: CDPPayload,
+    params: CDPPayload | undefined,
+    forward: Send
+  ): Promise<boolean> {
+    if (
+      [
+        'Runtime.enable',
+        'Runtime.disable',
+        'Page.enable',
+        'Page.disable',
+        'Page.setLifecycleEventsEnabled',
+      ].includes(method)
+    )
+      return true;
+    if (!this.sealedDocument || !sealedSetup(method) || method.startsWith('Fetch.')) return false;
+    await this.gate(method, input);
+    await forward(method, params);
+    return true;
   }
 
   private frameHidden(frame: CDPPayload): boolean {
@@ -2555,7 +2571,7 @@ export class TabShield {
     let tab = await this.readLive();
     const confirmed = await this.confirmedError(tab);
     if (
-      errorContentMethod(method, tab.url) &&
+      errorContentMethod(method, tab.url, params) &&
       (this.sealedFailedUrl ||
         (confirmed && frameContentProtected({ url: ERROR_PAGE, unreachableUrl: tab.url })))
     )
@@ -2638,7 +2654,7 @@ export class TabShield {
   }
 
   private async checkOriginRead(method: string, params: CDPPayload): Promise<void> {
-    if (!this.residual.size || !originContentMethod(method)) return;
+    if (!this.residual.size || !originContentMethod(method, params)) return;
     for (const id of new Set([this.mainFrameId, str(params['frameId'])])) {
       if (!id || !this.residual.has(id)) continue;
       const frame = await this.frameOf(id);
@@ -2739,7 +2755,9 @@ export class TabShield {
   private async checkReturn(method: string, params: CDPPayload): Promise<void> {
     if (
       this.blockedFlag ||
-      (this.sealedDocument && errorContentMethod(method) && !FETCH_SETTLES.has(method))
+      (this.sealedDocument &&
+        errorContentMethod(method, undefined, params) &&
+        !FETCH_SETTLES.has(method))
     )
       refuse(PROTECTED_RULES.refusal);
     await this.checkContent(method, params);
@@ -2769,7 +2787,7 @@ export class TabShield {
     this.admitWorlds(method, params);
     this.admitRequestIds(method, params);
     if (method === 'Page.navigateToHistoryEntry') await this.admitHistory(params);
-    await this.checkContent(method, params);
+    if (!(this.sealedDocument && sealedSetup(method))) await this.checkContent(method, params);
     if (ERROR_PAGE_READS.has(method)) {
       const tree = await this.send('Page.getFrameTree', {});
       if (treeNamesProtected(tree['frameTree'])) refuse(PROTECTED_RULES.refusal);
@@ -2846,6 +2864,7 @@ export class TabShield {
     }
     if (BODY_METHODS.has(method)) {
       const id = requestKey(params);
+      if (id && this.sealedRequests.has(id)) refuse(PROTECTED_RULES.refusal);
       const state = id ? this.requests.get(id) : undefined;
       if (state === undefined) refuse(UNSEEN_REFUSAL);
       if (state) refuse(PROTECTED_RULES.refusal);
@@ -2936,9 +2955,30 @@ export class TabShield {
     return read ? streamRead(read, result) : result;
   }
 
+  private projectFailedRead(method: string, p: CDPPayload): ShieldEvent[] | undefined {
+    if (
+      !sealedPayload(
+        method,
+        p,
+        this.mainFrameId,
+        this.residual.has(this.mainFrameId),
+        this.sealedRequests
+      )
+    )
+      return undefined;
+    const id = str(p['requestId']);
+    if (id) this.requests.set(id, true);
+    const projected = sealedEventParams(method, p);
+    return projected ? [{ method, params: projected }] : [];
+  }
+
   onEvent(method: string, params: CDPPayload | undefined): ShieldEvent[] | Promise<ShieldEvent[]> {
     const p = params ?? {};
     if (invalidates(method, p)) this.invalidate();
+    return this.projectFailedRead(method, p) ?? this.trackEvent(method, p);
+  }
+
+  private trackEvent(method: string, p: CDPPayload): ShieldEvent[] | Promise<ShieldEvent[]> {
     const id = str(p['requestId']) ?? '';
     if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
       this.networkStreams.end(id);
@@ -3211,6 +3251,7 @@ export class TabShield {
       if (!url.startsWith('chrome-error:') && frameProtected({ url, securityOrigin: origin }))
         this.block();
       if (this.residual.has(id)) this.hiddenFrames.set(id, true);
+      else this.hiddenFrames.delete(id);
       return hidden;
     }
     if (id) {

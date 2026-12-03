@@ -25,8 +25,16 @@ declare module '*extension/guard.js' {
   ): Frame;
   export function matchingFailure(tab: { url?: string }, failed: unknown): boolean;
   export function errorView(tab: ChromeTab): ChromeTab;
-  export function errorContentMethod(method: string, failedUrl?: string): boolean;
-  export function originContentMethod(method: string): boolean;
+  export function errorContentMethod(method: string, failedUrl?: string, params?: Frame): boolean;
+  export function originContentMethod(method: string, params?: Frame): boolean;
+  export function sealedSetup(method: string): boolean;
+  export function sealedPayload(
+    method: string,
+    params: Frame,
+    frameId: string,
+    sealed: boolean,
+    requests: { get(key: string): boolean | undefined; set(key: string, value: boolean): unknown }
+  ): boolean;
   export function nativeRootProtected(rows: unknown): boolean;
   export function initScriptPrefix(rules: unknown): string;
   export function frameAccessProtected(frame: Frame): boolean;

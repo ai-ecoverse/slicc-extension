@@ -147,6 +147,7 @@ async function open(
 ) {
   const published = [];
   const continued = [];
+  const forwarded = [];
   let tree = initial;
   const events = bus();
   const readTab = async () => ({ id: 1, url: tabUrl(), status: 'complete' });
@@ -154,6 +155,7 @@ async function open(
     { frameId: 0, parentFrameId: -1, url: ORDINARY, errorOccurred: false },
   ];
   const send = async (method, params = {}) => {
+    forwarded.push(method);
     if (['Fetch.continueRequest', 'Fetch.continueWithAuth', 'Fetch.failRequest'].includes(method)) {
       continued.push({ method, ...(params ?? {}) });
       return {};
@@ -285,6 +287,7 @@ async function open(
     hit,
     prepareChild,
     continued,
+    forwarded,
     setTree(next) {
       tree = next;
     },
@@ -362,10 +365,24 @@ for (const transport of ['seven', 'six-bridge']) {
     assert.ok(f.hit('Log.entryAdded', (p) => p.entry.text === 'before'));
     live = VAULT;
     await errorCommit(f, live, 'sealed');
-    for (const domain of ['Runtime', 'Log', 'Network'])
-      assert.match((await f.command(domain + '.enable')).error ?? '', /slicc: refused:/, domain);
+    const before = f.forwarded.length;
+    for (const domain of [
+      'Page',
+      'Runtime',
+      'Network',
+      'DOM',
+      'CSS',
+      'Log',
+      'Performance',
+      'Audits',
+    ])
+      assert.deepEqual((await f.command(domain + '.enable')).result, {}, domain);
+    for (const domain of ['Network', 'DOM', 'CSS', 'Log', 'Performance', 'Audits'])
+      assert.ok(f.forwarded.slice(before).includes(domain + '.enable'), domain);
     for (const method of [
       'Runtime.bindingCalled',
+      'Audits.issueAdded',
+      'CSS.styleSheetAdded',
       'Log.entryAdded',
       'Accessibility.nodesUpdated',
       'Debugger.scriptParsed',
@@ -402,6 +419,98 @@ for (const transport of ['seven', 'six-bridge']) {
       await errorCommit(f, failedUrl, 'failed-L2');
       assert.match(String((await f.command('Page.captureScreenshot')).error), /slicc: refused:/);
       await checkFetchVisibility(f, 'after-reload', failedUrl);
+    }
+  });
+
+  test(`${transport}: failed-read dialogs and requests disclose only metadata, including after recovery`, async (t) => {
+    const f = await open(transport, rootOnly(), () => {
+      throw new Error('origin unavailable');
+    });
+    t.after(f.close);
+    const tree = rootOnly();
+    tree.frame = {
+      ...tree.frame,
+      url: 'about:srcdoc',
+      securityOrigin: '',
+      loaderId: 'sealed-blank',
+    };
+    f.setTree(tree);
+    await f.emit('Page.frameNavigated', { frame: tree.frame });
+    const frameId = tree.frame.id;
+    const requestId = 'sealed-q';
+    const url = SIBLING + '/private';
+    for (const [method, params] of [
+      [
+        'Page.javascriptDialogOpening',
+        { frameId, type: 'prompt', url, message: 'private', defaultPrompt: 'private' },
+      ],
+      [
+        'Network.requestWillBeSent',
+        {
+          frameId,
+          requestId,
+          loaderId: tree.frame.loaderId,
+          request: { url, method: 'POST', postData: 'private', headers: { private: 'private' } },
+        },
+      ],
+      [
+        'Network.responseReceived',
+        {
+          frameId,
+          requestId,
+          response: {
+            url,
+            headers: { private: 'private' },
+            securityDetails: { subjectName: 'private' },
+          },
+        },
+      ],
+      [
+        'Network.responseReceivedExtraInfo',
+        {
+          requestId,
+          statusCode: 200,
+          headersText: 'private',
+          blockedCookies: [{ cookieLine: 'private' }],
+        },
+      ],
+      ['Network.loadingFinished', { requestId, timestamp: 1 }],
+    ]) {
+      await f.emit(method, params);
+      assert.ok(
+        f.hit(
+          method,
+          (p) =>
+            (p.requestId === requestId || p.frameId === frameId) &&
+            !JSON.stringify(p).includes('private')
+        ),
+        method
+      );
+    }
+    assert.deepEqual(
+      (await f.command('Page.handleJavaScriptDialog', { accept: false })).result,
+      {}
+    );
+    for (const recovered of [false, true]) {
+      if (recovered) {
+        const next = rootOnly();
+        f.setTree(next);
+        await f.emit('Page.frameNavigated', { frame: next.frame });
+      }
+      for (const method of [
+        'Network.getResponseBody',
+        'Network.getRequestPostData',
+        'Network.streamResourceContent',
+        'Audits.getEncodedResponse',
+      ]) {
+        const before = f.forwarded.length;
+        assert.match(
+          (await f.command(method, { requestId })).error ?? '',
+          /slicc: refused:/,
+          method
+        );
+        assert.ok(!f.forwarded.slice(before).includes(method));
+      }
     }
   });
 

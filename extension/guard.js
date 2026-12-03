@@ -120,11 +120,21 @@ export function sealedEventParams(method, params) {
     const item = params[key];
     if (!item) return undefined;
     return {
-      ...pick(params, ['requestId', 'loaderId', 'frameId', 'type', 'timestamp', 'wallTime']),
+      ...pick(params, [
+        'requestId',
+        'loaderId',
+        'frameId',
+        'type',
+        'timestamp',
+        'wallTime',
+        'hasExtraInfo',
+      ]),
       ...urls(params, ['documentURL']),
       [key]: { ...pick(item, ['method', 'status']), ...urls(item, ['url']), headers: {} },
     };
   }
+  if (method.endsWith('ExtraInfo'))
+    return { ...pick(params, ['requestId', 'statusCode']), headers: {} };
   if (method === 'Page.frameNavigated' && params.frame) {
     return {
       frame: {
@@ -134,6 +144,8 @@ export function sealedEventParams(method, params) {
       ...pick(params, ['type']),
     };
   }
+  if (method === 'Page.javascriptDialogClosed')
+    return { ...pick(params, ['frameId', 'result']), userInput: '' };
   if (method === 'Page.javascriptDialogOpening')
     return {
       ...pick(params, ['type', 'frameId', 'hasBrowserHandler']),
@@ -158,6 +170,18 @@ export function sealedEventParams(method, params) {
   };
 }
 
+export function sealedPayload(method, params, frameId, sealed, requests) {
+  const dialog =
+    method === 'Page.javascriptDialogOpening' || method === 'Page.javascriptDialogClosed';
+  const network = method.startsWith('Network.');
+  if (!dialog && !network) return false;
+  const id = params.requestId;
+  const known = network && typeof id === 'string' && requests.get(id) === true;
+  const ownFrame = sealed && params.frameId === frameId;
+  if (network && ownFrame && typeof id === 'string') requests.set(id, true);
+  return ownFrame || known;
+}
+
 export function matchingFailure(tab, failed) {
   return (
     typeof tab?.url === 'string' &&
@@ -176,11 +200,25 @@ export function errorView(tab) {
   };
 }
 
-export function originContentMethod(method) {
-  return method.startsWith('Fetch.') || errorContentMethod(method);
+export function sealedSetup(method) {
+  return (
+    protectedRules.sealedAllowed.includes(method) &&
+    (method.endsWith('.enable') ||
+      method.endsWith('.disable') ||
+      method === 'Runtime.runIfWaitingForDebugger')
+  );
 }
 
-export function errorContentMethod(method, failedUrl) {
+export function originContentMethod(method, params) {
+  return method.startsWith('Fetch.') || errorContentMethod(method, undefined, params);
+}
+
+export function errorContentMethod(method, failedUrl, params) {
+  if (
+    method === 'Page.addScriptToEvaluateOnNewDocument' &&
+    protectedRules.sealedPreloadSources.includes(params?.source)
+  )
+    return false;
   if (method === 'Fetch.enable' || method === 'Fetch.disable')
     return heldFailure({ unreachableUrl: failedUrl });
   return method !== 'Page.getFrameTree' && !protectedRules.sealedAllowed.includes(method);

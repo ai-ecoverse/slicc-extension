@@ -25,6 +25,7 @@ import {
   waitEvent,
 } from './guard.mjs';
 import { armInbound, inboundDelay, workerEval } from './inbound.mjs';
+import { connectPuppeteer } from './stock-page.mjs';
 
 const set = JSON.parse(
   await readFile(
@@ -71,7 +72,7 @@ async function setUp() {
   spki = createHash('sha256')
     .update(createPublicKey(tls.cert).export({ type: 'spki', format: 'der' }))
     .digest('base64');
-  fixture = await fixtureServer({ tls });
+  fixture = { ...(await fixtureServer({ tls })), connectPuppeteer };
 }
 
 async function tearDown() {
@@ -210,6 +211,7 @@ async function browser(extra = []) {
     const { sessionId } = await send(cdp, 'Target.attachToTarget', { targetId, flatten: true });
     const events = [];
     const messages = [];
+    const listeners = new Set();
     const off = cdp.on(({ method, params, sessionId: from }) => {
       if (method !== 'Runtime.bindingCalled' || from !== sessionId || params.name !== binding)
         return;
@@ -218,7 +220,9 @@ async function browser(extra = []) {
         messages.push(payload.text);
         return;
       }
-      events.push(asGiven(payload.event));
+      const event = asGiven(payload.event);
+      events.push(event);
+      for (const listener of listeners) listener(event);
     });
     let closing;
     const close = () => {
@@ -258,6 +262,10 @@ async function browser(extra = []) {
       transport,
       events,
       messages,
+      on(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       async send(method, params, session) {
         const raw = params?.targetId;
         const local =

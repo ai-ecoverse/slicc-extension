@@ -68,6 +68,7 @@ export function carriers(list) {
 export function capabilities(transport) {
   return {
     autoAttach: false,
+    stockPuppeteer: true,
     browserSession: false,
     browserContexts: false,
     extensionWorld: true,
