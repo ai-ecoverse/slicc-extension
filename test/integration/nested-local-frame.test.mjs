@@ -271,7 +271,10 @@ async function open(
     };
     emit = async (method, params) => {
       const delivered = await shield.onEvent(method, params);
-      for (const message of delivered ?? []) published.push(message);
+      for (const message of delivered ?? []) {
+        const params = shield.eventParams(message.method, message.params);
+        if (params) published.push({ ...message, params });
+      }
     };
     close = () => {};
   }
@@ -394,12 +397,59 @@ for (const transport of ['seven', 'six-bridge']) {
         method
       );
     }
-    live = ORDINARY;
+    const afterSetup = f.forwarded.length;
     const ordinary = rootOnly();
+    ordinary.frame.url = new URL('/blank?burst=recovery', ORDINARY).href;
+    const doc = sent('recovery-doc', ordinary.frame.id, ordinary.frame.url, 'Document');
+    doc.loaderId = ordinary.frame.loaderId;
+    doc.request.headers = { 'X-Sealed': 'sealed-marker' };
+    doc.initiator = { type: 'other', url: ORDINARY + 'sealed-marker' };
+    await f.emit('Network.requestWillBeSent', doc);
+    assert.ok(
+      f.hit(
+        'Network.requestWillBeSent',
+        (p) =>
+          p.requestId === doc.requestId &&
+          p.request.url === new URL(ORDINARY).origin &&
+          !JSON.stringify(p).includes('sealed-marker')
+      ),
+      'the navigation is observable, but only as origin-only metadata'
+    );
+    live = ordinary.frame.url;
     f.setTree(ordinary);
     await f.emit('Page.frameNavigated', { frame: ordinary.frame });
-    await f.emit('Log.entryAdded', { entry: { text: 'after' } });
-    assert.ok(f.hit('Log.entryAdded', (p) => p.entry.text === 'after'));
+    assert.ok(f.hit('Page.frameNavigated', (p) => p.frame.url === live));
+    for (const [method, params] of [
+      [
+        'Runtime.executionContextCreated',
+        context(15, ordinary.frame.id, ordinary.frame.securityOrigin),
+      ],
+      ['DOM.documentUpdated', {}],
+      [
+        'CSS.styleSheetAdded',
+        { header: { styleSheetId: 'after', frameId: ordinary.frame.id, sourceURL: live } },
+      ],
+      ['Log.entryAdded', { entry: { text: 'after' } }],
+      [
+        'Audits.issueAdded',
+        { issue: { code: 'ContentSecurityPolicyIssue', details: { url: live } } },
+      ],
+    ]) {
+      await f.emit(method, params);
+      assert.ok(
+        f.hit(method, (p) => JSON.stringify(p) === JSON.stringify(params)),
+        method
+      );
+    }
+    assert.match(
+      (await f.command('Network.getRequestPostData', { requestId: doc.requestId })).error ?? '',
+      /slicc: refused:/,
+      'projected request IDs grant no body access after recovery'
+    );
+    assert.ok(
+      !f.forwarded.slice(afterSetup).some((method) => method.endsWith('.enable')),
+      'the client did not re-enable a domain'
+    );
   });
 
   test(`${transport}: sealed error Fetch setup keeps protected pauses and auth private across reload`, async (t) => {

@@ -170,7 +170,7 @@ export function sealedEventParams(method, params) {
   };
 }
 
-export function sealedPayload(method, params, frameId, sealed, requests) {
+export function sealedPayload(method, params, frameId, sealed, requests, setupLock) {
   const dialog =
     method === 'Page.javascriptDialogOpening' || method === 'Page.javascriptDialogClosed';
   const network = method.startsWith('Network.');
@@ -179,7 +179,7 @@ export function sealedPayload(method, params, frameId, sealed, requests) {
   const known = network && typeof id === 'string' && requests.get(id) === true;
   const ownFrame = sealed && params.frameId === frameId;
   if (network && ownFrame && typeof id === 'string') requests.set(id, true);
-  return ownFrame || known;
+  return ownFrame || (known && (sealed || !setupLock));
 }
 
 export function matchingFailure(tab, failed) {
@@ -216,6 +216,43 @@ export async function confirmRecovery(check, current) {
     if ((await check()) || performance.now() >= deadline) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
+}
+
+const projectedNetwork = new Set([
+  'Network.requestWillBeSent',
+  'Network.responseReceived',
+  'Network.requestWillBeSentExtraInfo',
+  'Network.responseReceivedExtraInfo',
+  'Network.loadingFinished',
+  'Network.loadingFailed',
+]);
+
+export function withholdSetupEvent(method, params, failedUrl, frameId, loaderId, requests) {
+  if (sealedContentEvent(method)) return true;
+  if (!method.startsWith('Network.')) return false;
+  if (!failedUrl || !projectedNetwork.has(method) || typeof params?.requestId !== 'string')
+    return true;
+  if (method !== 'Network.requestWillBeSent') return !requests.get(params.requestId);
+  if (
+    params.type !== 'Document' ||
+    !frameId ||
+    params.frameId !== frameId ||
+    !loaderId ||
+    !params.loaderId ||
+    params.loaderId === loaderId ||
+    params.redirectResponse
+  )
+    return true;
+  const url = params.request?.url;
+  if (
+    typeof url !== 'string' ||
+    !/^https?:\/\//.test(url) ||
+    guard.url(url) ||
+    heldFailure({ unreachableUrl: failedUrl })
+  )
+    return true;
+  requests.set(params.requestId, true);
+  return false;
 }
 
 export function setupLocked(tab, history) {

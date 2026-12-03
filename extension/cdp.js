@@ -30,6 +30,7 @@ import {
   sealedPayload,
   sealedSetup,
   setupLocked,
+  withholdSetupEvent,
 } from './guard.js';
 import { protectedRules } from './protected-rules.js';
 import {
@@ -453,7 +454,14 @@ class Connection {
       if (
         message.method &&
         tab?.setupLock &&
-        (sealedContentEvent(message.method) || message.method.startsWith('Network.'))
+        withholdSetupEvent(
+          message.method,
+          message.params,
+          tab.sealedFailedUrl,
+          tab.mainFrameId,
+          tab.documents.frames.get(tab.mainFrameId)?.loaderId,
+          tab.sealedRequests
+        )
       )
         return;
       if (message.method && sealsEvents(tab)) {
@@ -2938,7 +2946,8 @@ class Connection {
         p,
         tab.mainFrameId,
         tab.residual.has(tab.mainFrameId),
-        tab.sealedRequests
+        tab.sealedRequests,
+        tab.setupLock
       )
     )
       return false;

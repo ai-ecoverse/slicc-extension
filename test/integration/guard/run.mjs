@@ -13,6 +13,7 @@ import { install } from '../client.mjs';
 import { copies } from '../copies.mjs';
 import { extId, fixtureId } from '../extension-page.mjs';
 import { certificate } from '../servers.mjs';
+import { traceBurst } from './burst.mjs';
 import {
   capabilities,
   carrier,
@@ -334,7 +335,18 @@ async function clients(transport, metadata) {
   if (metadata.leg === 'guarded') await live[slot]?.();
   const made = await own.guarded(transport);
   live[slot] = made.close;
-  return { client: made.client, unguarded: own.observer, close: made.close };
+  const trace =
+    metadata.vector.id === 'C8.sealed-attach.burst'
+      ? traceBurst(made.client, metadata.variant)
+      : undefined;
+  return {
+    client: made.client,
+    unguarded: own.observer,
+    close: () => {
+      trace?.();
+      return made.close();
+    },
+  };
 }
 
 export async function secondClient(transport, leg) {

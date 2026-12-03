@@ -1,6 +1,14 @@
 declare const __SLICC_EXT_DEV__: boolean;
 
 declare module '*extension/guard.js' {
+  export function withholdSetupEvent(
+    method: string,
+    params: Frame,
+    failedUrl: string,
+    frameId: string,
+    loaderId: string | undefined,
+    requests: { get(key: string): boolean | undefined; set(key: string, value: boolean): unknown }
+  ): boolean;
   type Frame = Record<string, unknown>;
   export const guard: {
     url(text: string, options?: { readOnly?: boolean }): boolean;
@@ -39,7 +47,8 @@ declare module '*extension/guard.js' {
     params: Frame,
     frameId: string,
     sealed: boolean,
-    requests: { get(key: string): boolean | undefined; set(key: string, value: boolean): unknown }
+    requests: { get(key: string): boolean | undefined; set(key: string, value: boolean): unknown },
+    setupLock?: boolean
   ): boolean;
   export function nativeRootProtected(rows: unknown): boolean;
   export function initScriptPrefix(rules: unknown): string;

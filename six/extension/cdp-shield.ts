@@ -19,6 +19,7 @@ import {
   sealedPayload,
   sealedSetup,
   setupLocked,
+  withholdSetupEvent,
 } from '../../extension/guard.js';
 import {
   boundIds,
@@ -1875,7 +1876,17 @@ export class TabShield {
   }
 
   eventParams(method: string, params: CDPPayload): CDPPayload | undefined {
-    if (this.setupLock && (sealedContentEvent(method) || method.startsWith('Network.')))
+    if (
+      this.setupLock &&
+      withholdSetupEvent(
+        method,
+        params,
+        this.sealedFailedUrl,
+        this.mainFrameId,
+        this.documents.frames.get(this.mainFrameId)?.loaderId,
+        this.sealedRequests
+      )
+    )
       return undefined;
     return this.sealedEvents ? sealedEventParams(method, params) : params;
   }
@@ -2988,7 +2999,8 @@ export class TabShield {
         p,
         this.mainFrameId,
         this.residual.has(this.mainFrameId),
-        this.sealedRequests
+        this.sealedRequests,
+        this.setupLock
       )
     )
       return undefined;
