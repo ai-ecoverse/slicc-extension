@@ -361,10 +361,7 @@ test('six-bridge: a page session acknowledges Target.setAutoAttach {autoAttach: 
     );
     assert.equal(reply.error, undefined);
     assert.deepEqual(reply.result, {});
-    assert.deepEqual(
-      live.since(at).sent.map(({ method }) => method),
-      ['Page.getNavigationHistory']
-    );
+    assert.deepEqual(live.since(at).sent, []);
   } finally {
     live.close();
   }

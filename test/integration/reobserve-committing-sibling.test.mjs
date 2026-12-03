@@ -390,6 +390,7 @@ test('main confirmed error plus protected sign-in child stays locked', async (t)
       id: 'root',
       loaderId: 'ordinary-document',
       url: ERROR,
+      securityOrigin: '://',
       unreachableUrl: MAIN_FAILED,
     },
   });

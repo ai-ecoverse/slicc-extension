@@ -13,6 +13,7 @@ import { DebuggerGate, debuggerDomain, FrameWitnessMoved } from './debugger.js';
 import {
   confirmRecovery,
   errorContentMethod,
+  errorDocuments,
   errorView,
   frameAccessProtected,
   frameContentProtected,
@@ -23,6 +24,7 @@ import {
   matchingFailure,
   nativeRootProtected,
   needsSetupHistory,
+  orderedSetupEvent,
   originContentMethod,
   releaseSetupEvent,
   sealedContentEvent,
@@ -34,6 +36,7 @@ import {
   sealedSetup,
   setupDialog,
   setupLocked,
+  verifiedErrorDocument,
   verifiedErrorRoot,
   withholdSetupEvent,
 } from './guard.js';
@@ -409,6 +412,7 @@ class Connection {
   constructor(port, api) {
     this.port = port;
     this.api = api;
+    this.nativeError = errorDocuments(api);
     trackSources(api);
     seedFronts(api);
     this.state = {
@@ -832,7 +836,9 @@ class Connection {
   async confirmed(tabId) {
     const tab = await readTab(this.api, tabId);
     if (!blocked(tab.url) && !this.failedAt(tabId, tab.url)) return tab;
-    return (await this.confirmedError(tabId, tab)) ? errorView(tab) : tab;
+    if (await this.nativeError(tabId, tab)) return errorView(tab);
+    if (!this.tabState(tabId) && !this.failedAt(tabId, tab.url)) return tab;
+    return (await this.confirmedError(tabId, tab, true)) ? errorView(tab) : tab;
   }
 
   async observedInfo(tab) {
@@ -1929,11 +1935,12 @@ class Connection {
     }
   }
 
-  async confirmedError(tabId, tab) {
+  async confirmedError(tabId, tab, forTarget = false) {
     const url = textOf(tab.url);
     if (!this.failedAt(tabId, url) && !blocked(url)) return false;
     const tree = await frameTree((method, params) => this.send(tabId, method, params));
-    return verifiedErrorRoot(tab, tree?.frameTree?.frame);
+    const frame = tree?.frameTree?.frame;
+    return forTarget ? verifiedErrorRoot(tab, frame) : verifiedErrorDocument(tab, frame);
   }
 
   async retryTab(tabId, tab, error) {
@@ -3021,15 +3028,21 @@ class Connection {
   async publishEvent(tabId, tab, method, p, watched) {
     const pending = tab.subscriptionCheck;
     if (pending && !sealsEvents(tab) && holdSetupEvent(method)) {
-      const ok = await releaseSetupEvent(
-        pending.result,
-        () =>
-          this.tabState(tabId) === tab &&
-          pending.revision === tab.originRevision &&
-          pending.probe === tab.setupProbe
-      );
-      if (!ok) return;
+      return orderedSetupEvent(pending, async () => {
+        const ok = await releaseSetupEvent(
+          pending.result,
+          () =>
+            this.tabState(tabId) === tab &&
+            pending.revision === tab.originRevision &&
+            pending.probe === tab.setupProbe
+        );
+        if (ok) await this.publishReady(tabId, tab, method, p, watched);
+      });
     }
+    return this.publishReady(tabId, tab, method, p, watched);
+  }
+
+  async publishReady(tabId, tab, method, p, watched) {
     const unlocking = tab.unlocking;
     if (unlocking && sealedContentEvent(method)) {
       const revision = tab.originRevision;

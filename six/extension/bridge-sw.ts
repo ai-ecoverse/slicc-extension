@@ -12,7 +12,7 @@ import {
   SLICC_HOSTED_ORIGIN,
   type TargetInfo,
 } from '@slicc/shared-ts';
-import { errorView, verifiedErrorRoot } from '../../extension/guard.js';
+import { errorDocuments, errorView, verifiedErrorRoot } from '../../extension/guard.js';
 import {
   ABOUT_WRAPPED,
   Bounded,
@@ -154,10 +154,12 @@ async function confirmFailure(tabId: number, deps: BridgeSwDeps): Promise<void> 
   failedTabs.get(String(tabId))?.clear();
 }
 
-async function protectedNow(tabId: number, deps: BridgeSwDeps): Promise<boolean> {
+async function protectedNow(tabId: number, deps: BridgeSwDeps, attached = false): Promise<boolean> {
   const tab = await deps.getTab(tabId);
   if (!tab) return true;
   if (!isProtectedTab(tab)) return false;
+  if (await errorDocuments(chrome)(tabId, tab)) return isProtectedTab(errorView(tab));
+  if (!attached && !tabShields.has(tabId) && !failedBefore(tabId, tab.url)) return true;
   const tree = await deps.sendDebuggerCommand(tabId, 'Page.getFrameTree').catch(() => undefined);
   const root = tree?.['frameTree'] as CDPPayload | undefined;
   const frame = root?.['frame'] as CDPPayload | undefined;
@@ -333,6 +335,7 @@ const FRAME_EVENTS = [
 ] as const;
 
 export function installBridgeFrontListeners(deps: BridgeSwDeps): void {
+  errorDocuments(chrome);
   chrome.tabs.onActivated.addListener(noteBridgeTabActivated);
   chrome.windows.onRemoved.addListener(noteBridgeWindowRemoved);
   chrome.tabs.onCreated.addListener((tab) => noteBridgeTabOpened(tab.id, tab.openerTabId, deps));
@@ -1152,7 +1155,7 @@ async function cdpAttachToTarget(
     }
   }
   await confirmFailure(tabId, deps);
-  if (await protectedNow(tabId, deps)) {
+  if (await protectedNow(tabId, deps, true)) {
     if (attachedNow || state.ownedTabs.has(tabId)) {
       await abortOwnedAttach(tabId, state, deps);
     }

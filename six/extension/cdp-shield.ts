@@ -12,6 +12,7 @@ import {
   lockSetup,
   nativeRootProtected,
   needsSetupHistory,
+  orderedSetupEvent,
   originContentMethod,
   releaseSetupEvent,
   sealedContentEvent,
@@ -1871,7 +1872,7 @@ export class TabShield {
   private setupProbe = 0;
   private replayAllowed = true;
   private subscriptionCheck:
-    | { revision: number; probe: number; result: Promise<boolean> }
+    | { revision: number; probe: number; result: Promise<boolean>; delivery?: Promise<void> }
     | undefined;
   private readonly sealedChildren = new Set<string>();
 
@@ -3124,13 +3125,16 @@ export class TabShield {
     }
     const pending = this.subscriptionCheck;
     if (pending && !this.sealedEvents && holdSetupEvent(method)) {
-      return releaseSetupEvent(
-        pending.result,
-        () =>
-          !this.blockedFlag &&
-          pending.revision === this.frameRevision &&
-          pending.probe === this.setupProbe
-      ).then((ok) => (ok ? this.finishEvent(method, p) : []));
+      return orderedSetupEvent(pending, async () => {
+        const ok = await releaseSetupEvent(
+          pending.result,
+          () =>
+            !this.blockedFlag &&
+            pending.revision === this.frameRevision &&
+            pending.probe === this.setupProbe
+        );
+        return ok ? this.finishEvent(method, p) : [];
+      });
     }
     return this.finishEvent(method, p);
   }

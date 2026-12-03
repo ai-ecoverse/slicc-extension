@@ -191,7 +191,72 @@ export function matchingFailure(tab, failed) {
   );
 }
 
+const navigationWatches = new WeakMap();
+
+export function errorDocuments(api) {
+  if (navigationWatches.has(api)) return navigationWatches.get(api);
+  const records = new Map();
+  const forget = (id) => records.delete(id);
+  const top = (fn) => (details) => {
+    if (details.frameId === 0) fn(details);
+  };
+  api.webNavigation?.onBeforeNavigate?.addListener(
+    top(({ tabId }) => {
+      forget(tabId);
+      records.set(tabId, {});
+      if (records.size > 1024) forget(records.keys().next().value);
+    })
+  );
+  api.webNavigation?.onCommitted?.addListener(top(({ tabId }) => forget(tabId)));
+  api.webNavigation?.onErrorOccurred?.addListener(
+    top((details) => {
+      if (
+        !records.has(details.tabId) ||
+        details.processId !== -1 ||
+        !details.documentId ||
+        !details.url ||
+        !decisions.url(details.url) ||
+        heldFailure({ unreachableUrl: details.url })
+      )
+        return;
+      records.set(details.tabId, { url: details.url, documentId: details.documentId });
+    })
+  );
+  api.tabs?.onRemoved?.addListener(forget);
+  const confirm = async (tabId, tab) => {
+    const entry = records.get(tabId);
+    if (
+      !entry?.documentId ||
+      !matchingFailure(tab, entry.url) ||
+      heldFailure({ unreachableUrl: tab.url }) ||
+      tab.pendingUrl ||
+      tab.status !== 'complete'
+    )
+      return false;
+    const frame = await api.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
+    return (
+      records.get(tabId) === entry &&
+      frame?.documentId === entry.documentId &&
+      frame.documentLifecycle === 'active' &&
+      frame.parentFrameId === -1 &&
+      frame.errorOccurred === true &&
+      matchingFailure(tab, frame.url)
+    );
+  };
+  navigationWatches.set(api, confirm);
+  return confirm;
+}
+
 export function verifiedErrorRoot(tab, frame) {
+  return (
+    verifiedErrorDocument(tab, frame) &&
+    !frameAccessProtected(frame) &&
+    !heldFailure({ unreachableUrl: tab.url }) &&
+    !heldFailure({ unreachableUrl: tab.pendingUrl })
+  );
+}
+
+export function verifiedErrorDocument(tab, frame) {
   return (
     !!frame &&
     !frame.parentId &&
@@ -201,8 +266,7 @@ export function verifiedErrorRoot(tab, frame) {
     !!frame.loaderId &&
     frame.url === 'chrome-error://chromewebdata/' &&
     frame.securityOrigin === '://' &&
-    matchingFailure(tab, frame.unreachableUrl) &&
-    !frameAccessProtected(frame)
+    matchingFailure(tab, frame.unreachableUrl)
   );
 }
 
@@ -268,6 +332,15 @@ export function withholdSetupEvent(method, params, failedUrl, frameId, loaderId,
     return true;
   requests.set(params.requestId, true);
   return false;
+}
+
+export function orderedSetupEvent(check, work) {
+  const next = (check.delivery ?? Promise.resolve()).then(work);
+  check.delivery = next.then(
+    () => {},
+    () => {}
+  );
+  return next;
 }
 
 export async function releaseSetupEvent(pending, current) {
