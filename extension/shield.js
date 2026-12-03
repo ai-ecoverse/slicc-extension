@@ -1064,10 +1064,20 @@ function storageNamed(guard, key, item) {
   return key === 'cacheId' && guard.storageKey(item.split('|')[0] ?? '');
 }
 
+function storageFields(value) {
+  const absent =
+    value.storageKey === '' &&
+    typeof value.securityOrigin === 'string' &&
+    value.securityOrigin !== '' &&
+    'isLocalStorage' in value;
+  const fields = Object.entries(value);
+  return absent ? fields.filter(([key]) => key !== 'storageKey') : fields;
+}
+
 export function namesProtectedStorage(guard, value) {
   if (Array.isArray(value)) return value.some((item) => namesProtectedStorage(guard, item));
   if (value === null || typeof value !== 'object') return false;
-  return Object.entries(value).some(([key, item]) => {
+  return storageFields(value).some(([key, item]) => {
     if (FREE_FORM.has(key)) return false;
     if (typeof item === 'string') return storageNamed(guard, key, item);
     if (key === 'storageKeys' && Array.isArray(item)) {

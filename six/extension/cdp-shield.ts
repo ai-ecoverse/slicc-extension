@@ -1276,10 +1276,20 @@ function storageEntryProtected(key: string, item: unknown): boolean {
   return false;
 }
 
+function storageFields(value: Record<string, unknown>): [string, unknown][] {
+  const absent =
+    value.storageKey === '' &&
+    typeof value.securityOrigin === 'string' &&
+    value.securityOrigin !== '' &&
+    'isLocalStorage' in value;
+  const fields = Object.entries(value);
+  return absent ? fields.filter(([key]) => key !== 'storageKey') : fields;
+}
+
 export function namesProtectedStorage(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(namesProtectedStorage);
   if (!isObj(value)) return false;
-  return Object.entries(value).some(([key, item]) => storageEntryProtected(key, item));
+  return storageFields(value).some(([key, item]) => storageEntryProtected(key, item));
 }
 
 function hostOf(text: string): string | undefined {
