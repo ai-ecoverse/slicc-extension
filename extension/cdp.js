@@ -139,6 +139,7 @@ const SETTLES = new Set([
 const HELD_DOCUMENT_CAP = 32;
 const HELD_DOCUMENT_MS = 10000;
 const REALM_CHECK_MS = 2000;
+const REALM_MOVED = Symbol();
 const REROUTE = guard.refusal('request.redirect');
 const BODY_READ = guard.refusal('request.bodyMode');
 const ERROR_PAGE_READS = new Set([
@@ -2316,7 +2317,7 @@ class Connection {
     const allowed = await this.subscriptionCheck(tabId, tab);
     if (method === 'Target.setAutoAttach') return {};
     if (method === 'Runtime.enable' || method === 'Runtime.disable')
-      return this.runtimeSwitch(tab, method, sessionId, allowed);
+      return this.runtimeSwitch(tabId, tab, method, sessionId, allowed);
     if (!this.pageSwitch(tab, method, params, sessionId)) await this.send(tabId, method, params);
     return {};
   }
@@ -2385,7 +2386,20 @@ class Connection {
     }
   }
 
-  runtimeSwitch(tab, method, sessionId, allowed = true) {
+  async replayReplacements(tabId, tab) {
+    for (const realm of tab.worlds.ids.values()) {
+      if (realm.replacing && !realm.announcing)
+        await this.publishEvent(
+          tabId,
+          tab,
+          'Runtime.executionContextCreated',
+          { context: realm.context },
+          false
+        );
+    }
+  }
+
+  async runtimeSwitch(tabId, tab, method, sessionId, allowed = true) {
     if (method === 'Runtime.disable') {
       tab.runtime.delete(sessionId);
       return {};
@@ -2397,6 +2411,7 @@ class Connection {
     for (const context of tab.worlds.visible()) {
       this.post({ method: 'Runtime.executionContextCreated', params: { context }, sessionId });
     }
+    await this.replayReplacements(tabId, tab);
     return {};
   }
 
@@ -2873,7 +2888,7 @@ class Connection {
       kind ??= tab.residual.has(frameId) ? 'pending' : 'foreign';
     if (tab.worlds.add(ctx, kind)) this.quietProfilers(tabId);
     const world = tab.worlds.ids.get(ctx.id);
-    if (world) world.document = tab.documents.frames.get(frameId);
+    if (world && !world.replacing) world.document = tab.documents.frames.get(frameId);
     return kind !== undefined || isProtected;
   }
 
@@ -2978,8 +2993,14 @@ class Connection {
       return this.watchContext(tabId, tab, p.context ?? {});
     }
     if (method === 'Runtime.executionContextDestroyed') {
-      tab.documents.contexts.delete(p.executionContextId);
-      return tab.worlds.remove(p.executionContextId);
+      const id = p.executionContextId;
+      if (
+        p.executionContextUniqueId &&
+        tab.worlds.ids.get(id)?.context?.uniqueId !== p.executionContextUniqueId
+      )
+        return true;
+      tab.documents.contexts.delete(id);
+      return tab.worlds.remove(id);
     }
     if (method === 'Runtime.executionContextsCleared') {
       tab.documents.contexts.clear();
@@ -3031,6 +3052,7 @@ class Connection {
             realm
           );
       }
+      await this.replayReplacements(tabId, tab);
     }
   }
 
@@ -3146,7 +3168,8 @@ class Connection {
       const hidden = tab.frames.get(doc.frameId);
       if (hidden === undefined) continue;
       tab.worlds.add(world.context, hidden ? 'foreign' : undefined);
-      tab.worlds.ids.get(id).document = doc;
+      const settled = tab.worlds.ids.get(id);
+      if (!settled.replacing) settled.document = doc;
     }
   }
 
@@ -3154,7 +3177,13 @@ class Connection {
     if (tab.worlds.pending.has(id)) this.settleRealms(tab);
     const world = tab.worlds.ids.get(id);
     const frameId = world?.context?.auxData?.frameId;
-    if (!frameId || world.hidden || world.detached || this.frameProtected(tab, frameId)) return;
+    if (
+      !frameId ||
+      (world.hidden && !world.replacing) ||
+      world.detached ||
+      this.frameProtected(tab, frameId)
+    )
+      return;
     for (const frame of [tab.mainFrameId, frameId]) {
       if (tab.startedFrames.has(frame) && !tab.ordinaryStarts.has(frame)) return;
     }
@@ -3162,26 +3191,59 @@ class Connection {
   }
 
   async publishEvent(tabId, tab, method, p, watched, replay) {
-    const id = realmEventId(method, p);
+    const notice =
+      method === 'Runtime.executionContextCreated' && tab.worlds.ids.get(p.context?.id)?.replacing;
+    const id = notice ? p.context.id : realmEventId(method, p);
     const realm = replay ?? (id !== undefined && this.eventRealm(tab, id));
     if (id !== undefined && !realm) return;
-    const work = (before) => this.publishAfterSetup(tabId, tab, method, p, watched, realm, before);
+    const work = (before) => {
+      const publish = () => this.publishReady(tabId, tab, method, p, watched, realm, before);
+      return notice
+        ? this.retryMovedNotice(tabId, tab, realm, publish)
+        : this.afterSetup(tabId, tab, method, publish);
+    };
     return id === undefined ? work() : inRealmOrder(realm, work);
   }
 
-  publishAfterSetup(tabId, tab, method, p, watched, realm, before) {
+  async retryMovedNotice(tabId, tab, realm, publish) {
+    const frameId = realm.context.auxData.frameId;
+    const frames = tab.documents.frames;
+    const root = frames.get(tab.mainFrameId);
+    const document = frames.get(frameId);
+    realm.announcing = true;
+    try {
+      await this.afterSetup(tabId, tab, 'Runtime.executionContextCreated', async () => {
+        if ((await publish()) !== REALM_MOVED) return;
+        const pending = tab.subscriptionCheck;
+        if (pending && !(await this.setupAllows(tabId, tab, pending))) return;
+        if (
+          this.tabState(tabId) === tab &&
+          this.eventRealm(tab, realm.context.id) === realm &&
+          frames.get(tab.mainFrameId) === root &&
+          frames.get(frameId) === document
+        )
+          await publish();
+      });
+    } finally {
+      realm.announcing = false;
+    }
+  }
+
+  setupAllows(tabId, tab, pending) {
+    return releaseSetupEvent(
+      pending.result,
+      () =>
+        this.tabState(tabId) === tab &&
+        pending.revision === tab.originRevision &&
+        pending.probe === tab.setupProbe
+    );
+  }
+
+  afterSetup(tabId, tab, method, publish) {
     const pending = tab.subscriptionCheck;
-    const publish = () => this.publishReady(tabId, tab, method, p, watched, realm, before);
     if (pending && !sealsEvents(tab) && holdSetupEvent(method)) {
       return orderedSetupEvent(pending, async () => {
-        const ok = await releaseSetupEvent(
-          pending.result,
-          () =>
-            this.tabState(tabId) === tab &&
-            pending.revision === tab.originRevision &&
-            pending.probe === tab.setupProbe
-        );
-        if (ok) await publish();
+        if (await this.setupAllows(tabId, tab, pending)) return publish();
       });
     }
     return publish();
@@ -3229,7 +3291,7 @@ class Connection {
     )
       return;
     if (known && realm.document?.loaderId === frame.loaderId) return realm.document;
-    if (tab.originRevision !== revision) return;
+    if (tab.originRevision !== revision) return REALM_MOVED;
     const cached = realm.check;
     if (
       cached?.revision === revision &&
@@ -3254,11 +3316,11 @@ class Connection {
         REALM_CHECK_MS,
         'realm document'
       )) ||
-      tab.originRevision !== revision ||
       this.eventRealm(tab, realm.context.id) !== realm ||
       tab.documents.frames.get(frameId) !== known
     )
       return;
+    if (tab.originRevision !== revision) return REALM_MOVED;
     if (!known?.loaderId) tab.documents.frame(frame);
     realm.document = tab.documents.frames.get(frameId);
     return realm.document;
@@ -3277,18 +3339,19 @@ class Connection {
     }
     if (watched || (holdsContentEvents(tab) && sealedContentEvent(method))) return;
     if (profiled(method) && tab.worlds.foreign) return;
-    if (this.fenceEvent(tabId, tab, method, p)) return;
-    return this.publishContent(tabId, tab, method, p, realm, revision, before);
+    const replacing = realm?.replacing;
+    if (!replacing && this.fenceEvent(tabId, tab, method, p)) return;
+    return this.publishContent(tabId, tab, method, p, realm, revision, before, replacing);
   }
 
-  async publishContent(tabId, tab, method, p, realm, revision, before) {
+  async publishContent(tabId, tab, method, p, realm, revision, before, replacing) {
     let document;
     if (errorPageRead(method)) {
       try {
         const tree = await this.checkContent(tabId, method, p);
         if (realm) {
           document = await this.attestRealm(tabId, tab, realm, tree, revision);
-          if (!document) return;
+          if (!document || document === REALM_MOVED) return document;
         }
         if (method === 'Runtime.executionContextCreated')
           this.placeRealm(tab, p.context, tree, revision);
@@ -3296,7 +3359,11 @@ class Connection {
         return;
       }
     }
-    if (sealedRead(method) && !(await this.sealEvent(tabId, tab, method, p, document))) return;
+    if (
+      (replacing || sealedRead(method)) &&
+      !(await this.sealEvent(tabId, tab, method, p, document))
+    )
+      return;
     if (before) {
       const checked = tab.originRevision;
       await before;
@@ -3309,6 +3376,11 @@ class Connection {
         tab.documents.frames.get(document.frameId)?.loaderId !== document.loaderId)
     )
       return;
+    if (replacing) {
+      realm.hidden = false;
+      realm.replacing = false;
+      if (this.fenceEvent(tabId, tab, method, p)) return;
+    }
     this.deliver(tabId, tab, method, p);
   }
 

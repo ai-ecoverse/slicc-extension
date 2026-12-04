@@ -1513,8 +1513,10 @@ export class Worlds {
   }
 
   forgetPending(id) {
+    const prior = this.pending.get(id)?.prior;
     if (!this.pending.delete(id)) return false;
-    this.ids.delete(id);
+    if (prior) this.ids.set(id, prior);
+    else this.ids.delete(id);
     return true;
   }
 
@@ -1554,14 +1556,22 @@ export class Worlds {
 
   add(context, kind) {
     this.forgetPending(context?.id);
+    const before = this.ids.get(context?.id);
+    const unique = context?.uniqueId;
+    const canReplace =
+      before?.retired === true &&
+      context.auxData?.isDefault === true &&
+      typeof unique === 'string' &&
+      unique !== '' &&
+      this.uniques.get(unique) !== true;
     if (kind === 'pending') {
       if (
         typeof context.id === 'number' &&
-        !this.ids.get(context.id)?.hidden &&
+        (!before?.hidden || canReplace) &&
         this.uniques.get(context.uniqueId) !== true
       ) {
         const latched = !this.foreign;
-        const entry = { context, hidden: true };
+        const entry = { context, hidden: true, prior: canReplace ? before : undefined };
         this.ids.set(context.id, entry);
         this.pending.set(context.id, entry);
         return latched;
@@ -1570,8 +1580,11 @@ export class Worlds {
     }
     const hidden = kind !== undefined;
     if (typeof context?.id === 'number') {
-      const before = this.ids.get(context.id);
-      this.ids.set(context.id, { hidden: hidden || before?.hidden === true, context });
+      this.ids.set(context.id, {
+        hidden: hidden || before?.hidden === true || this.uniques.get(unique) === true,
+        replacing: !hidden && canReplace,
+        context,
+      });
     }
     if (typeof context?.uniqueId === 'string') {
       this.uniques.set(context.uniqueId, hidden || this.uniques.get(context.uniqueId) === true);
@@ -1590,14 +1603,16 @@ export class Worlds {
   remove(id) {
     if (this.forgetPending(id)) return true;
     const entry = this.ids.get(id);
-    if (entry?.hidden) return true;
+    if (entry?.hidden) {
+      this.ids.set(id, { hidden: true, retired: true });
+      return true;
+    }
     this.ids.delete(id);
     return false;
   }
 
   clear() {
-    for (const id of this.pending.keys()) this.forgetPending(id);
-    for (const [id, entry] of this.ids) if (!entry.hidden) this.ids.delete(id);
+    for (const id of this.ids.keys()) this.remove(id);
   }
 
   visible() {
