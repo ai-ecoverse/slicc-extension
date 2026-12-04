@@ -1500,7 +1500,26 @@ export class Worlds {
     this.uniques = new Map();
     this.names = new Set();
     this.handles = new Map();
+    this.pending = new Map();
     this.foreign = false;
+  }
+
+  get foreign() {
+    return this.foreignSeen || this.pending.size > 0;
+  }
+
+  set foreign(value) {
+    this.foreignSeen = value;
+  }
+
+  forgetPending(id) {
+    if (!this.pending.delete(id)) return false;
+    this.ids.delete(id);
+    return true;
+  }
+
+  pendingSelector(key, value) {
+    return [...this.pending.values()].some(({ context }) => context[key] === value);
   }
 
   learn(value, depth = 0) {
@@ -1534,6 +1553,21 @@ export class Worlds {
   }
 
   add(context, kind) {
+    this.forgetPending(context?.id);
+    if (kind === 'pending') {
+      if (
+        typeof context.id === 'number' &&
+        !this.ids.get(context.id)?.hidden &&
+        this.uniques.get(context.uniqueId) !== true
+      ) {
+        const latched = !this.foreign;
+        const entry = { context, hidden: true };
+        this.ids.set(context.id, entry);
+        this.pending.set(context.id, entry);
+        return latched;
+      }
+      kind = 'foreign';
+    }
     const hidden = kind !== undefined;
     if (typeof context?.id === 'number') {
       const before = this.ids.get(context.id);
@@ -1554,6 +1588,7 @@ export class Worlds {
   }
 
   remove(id) {
+    if (this.forgetPending(id)) return true;
     const entry = this.ids.get(id);
     if (entry?.hidden) return true;
     this.ids.delete(id);
@@ -1561,6 +1596,7 @@ export class Worlds {
   }
 
   clear() {
+    for (const id of this.pending.keys()) this.forgetPending(id);
     for (const [id, entry] of this.ids) if (!entry.hidden) this.ids.delete(id);
   }
 
@@ -1576,23 +1612,24 @@ export class Worlds {
       .map((entry) => entry.context)
       .filter(
         (context) =>
-          typeof context?.uniqueId === 'string' && this.uniques.get(context.uniqueId) === false
+          typeof context?.uniqueId === 'string' &&
+          !this.pending.has(context.id) &&
+          this.uniques.get(context.uniqueId) === false
       );
   }
 
   named(name) {
-    return typeof name === 'string' && this.names.has(name);
+    return typeof name === 'string' && (this.names.has(name) || this.pendingSelector('name', name));
   }
 
   verdict(selector) {
     if (selector.kind === 'deep') return UNSEEN_CONTEXT;
     if (selector.kind === 'name') {
-      return typeof selector.value === 'string' && this.names.has(selector.value)
-        ? WORLD
-        : undefined;
+      return this.named(selector.value) ? WORLD : undefined;
     }
     const id = selector.value;
     if (selector.kind === 'unique') {
+      if (typeof id === 'string' && this.pendingSelector('uniqueId', id)) return WORLD;
       if (typeof id !== 'string' || !this.uniques.has(id)) return UNSEEN_CONTEXT;
       return this.uniques.get(id) ? WORLD : undefined;
     }
@@ -1836,6 +1873,22 @@ const NODE_EVENT_KEYS = ['nodeId', 'parentId', 'parentNodeId', 'insertionPointId
 export const DEEP = 'slicc: refused: that reply nests too deeply to check for protected frames';
 const WHOLE_PAGE = new Set(['DOM.performSearch', 'DOMSnapshot.getSnapshot']);
 
+const REALM_EVENTS = new Set([
+  'Runtime.consoleAPICalled',
+  'Runtime.exceptionThrown',
+  'Runtime.bindingCalled',
+  'Runtime.inspectRequested',
+]);
+
+export function realmEventId(method, params) {
+  if (REALM_EVENTS.has(method))
+    return (
+      (method === 'Runtime.exceptionThrown'
+        ? params.exceptionDetails?.executionContextId
+        : params.executionContextId) ?? null
+    );
+}
+
 const REALM_READS = new Set([
   'Runtime.evaluate',
   'Runtime.callFunctionOn',
@@ -1846,9 +1899,7 @@ const REALM_READS = new Set([
   'Runtime.queryObjects',
   'Runtime.runScript',
   'Runtime.awaitPromise',
-  'Runtime.consoleAPICalled',
-  'Runtime.exceptionThrown',
-  'Runtime.bindingCalled',
+  ...REALM_EVENTS,
 ]);
 
 export function inheritedDocument(frame) {
