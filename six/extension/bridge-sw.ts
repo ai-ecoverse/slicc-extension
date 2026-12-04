@@ -15,6 +15,7 @@ import {
 import { errorDocuments, errorView, verifiedErrorRoot } from '../../extension/guard.js';
 import {
   ABOUT_WRAPPED,
+  admitPage,
   Bounded,
   LEGACY_INTERCEPTION,
   redacted,
@@ -1041,6 +1042,7 @@ async function dispatchCdpCommand(
   const shield = tabShields.get(tabId);
   if (!shield) throw new Error(`${PROTECTED_REFUSAL} (the tab is not guarded)`);
   if (method === 'Target.autoAttachRelated') throw new Error(AUTO_ATTACH_RELATED_REFUSAL);
+  admitPage(method, params);
   const result = await shield.command(method, params, async (m, p) =>
     deps.sendDebuggerCommand(tabId, m, await deps.maybeUnmaskCdpFrame(tabId, m, p))
   );
