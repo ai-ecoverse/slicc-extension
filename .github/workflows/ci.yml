@@ -32,6 +32,11 @@ jobs:
         test/integration/cws-live-retry.test.mjs
         test/integration/cws-publish.test.mjs
         test/integration/cws-verify.test.mjs
+        test/integration/guard-report.test.mjs
+        test/integration/guard-seven-lagging.test.mjs
+        test/integration/guard-seven-prompt.test.mjs
+        test/integration/guard-six-bridge-lagging.test.mjs
+        test/integration/guard-six-bridge-prompt.test.mjs
         test/integration/page-version.test.mjs
         test/integration/rebuild.test.mjs
         test/integration/security.test.mjs
