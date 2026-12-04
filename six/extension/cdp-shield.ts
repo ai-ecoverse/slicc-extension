@@ -327,6 +327,58 @@ const REFUSED_METHODS = new Map<string, string>([
   ],
 ]);
 
+const BROWSER_DOMAINS = ['Browser.', 'Target.', 'Tethering.', 'Tracing.'];
+
+const PAGE_SESSION = new Set([
+  'Browser.getVersion',
+  'Browser.getWindowBounds',
+  'Browser.getWindowForTarget',
+  'Browser.setWindowBounds',
+  'Target.attachToTarget',
+  'Target.closeTarget',
+  'Target.createTarget',
+  'Target.detachFromTarget',
+  'Target.getTargetInfo',
+  'Target.getTargets',
+  'Target.setAutoAttach',
+]);
+
+const CONTEXT_WIDE = new Set([
+  'BackgroundService.clearEvents',
+  'Emulation.addScreen',
+  'Emulation.getScreenInfos',
+  'Emulation.removeScreen',
+  'Emulation.setPrimaryScreen',
+  'Emulation.updateScreen',
+  'Network.clearBrowserCache',
+  'Network.deleteDeviceBoundSession',
+  'Network.enableDeviceBoundSessions',
+  'Page.setDownloadBehavior',
+  'ServiceWorker.stopAllWorkers',
+  'Storage.getPrivateVerificationTokens',
+  'Storage.getTrustTokens',
+]);
+
+export function admitPage(method: string, params: CDPPayload | undefined): void {
+  const outright = REFUSED_METHODS.get(method);
+  if (outright) refuse(outright);
+  if (
+    (method === 'Browser.setPermission' || method === 'Browser.grantPermissions') &&
+    !str(params?.['origin'])
+  ) {
+    refuse("browser-wide permissions would reach seven's origin");
+  }
+  if (method === 'Target.getTargetInfo' && params?.['targetId'] !== undefined) {
+    refuse('Target.getTargetInfo of another target is not supported on a page session');
+  }
+  if (
+    CONTEXT_WIDE.has(method) ||
+    (!PAGE_SESSION.has(method) && BROWSER_DOMAINS.some((domain) => method.startsWith(domain)))
+  ) {
+    refuse(`${method} is not supported on a page session`);
+  }
+}
+
 export const COOKIES_REFUSAL = guard.refusal('cookie.protectedWrite');
 const UNSEEN_REFUSAL = guard.refusal('request.unseen');
 export const UNSETTLED_REFUSAL = 'slicc: refused: navigation not settled, retry';
@@ -2103,6 +2155,7 @@ export class TabShield {
   ): Promise<CDPPayload> {
     const input = method === 'Runtime.addBinding' ? scopedBinding(params ?? {}) : (params ?? {});
     if (this.blockedFlag) refuse(PROTECTED_RULES.refusal);
+    admitPage(method, input);
     if (lockSetup(method)) return this.subscribe(method, input, forward);
     await this.checkOriginRead(method, input);
     await this.gate(method, input);
@@ -2864,9 +2917,9 @@ export class TabShield {
   }
 
   private async admit(method: string, params: CDPPayload): Promise<void> {
-    const outright = REFUSED_METHODS.get(method);
-    if (outright) refuse(outright);
-    this.admitBrowserWide(method, params);
+    if (method === 'Network.setBypassServiceWorker' && params['bypass'] !== true) {
+      refuse("service workers stay bypassed so seven's pages cannot load from cache");
+    }
     this.admitUrls(method, params);
     if (namesProtectedStorage(params)) refuse(PROTECTED_RULES.refusal);
     this.admitFrame(params);
@@ -2877,21 +2930,6 @@ export class TabShield {
     if (ERROR_PAGE_READS.has(method)) {
       const tree = await this.send('Page.getFrameTree', {});
       if (treeNamesProtected(tree['frameTree'])) refuse(PROTECTED_RULES.refusal);
-    }
-  }
-
-  private admitBrowserWide(method: string, params: CDPPayload): void {
-    if (
-      (method === 'Browser.setPermission' || method === 'Browser.grantPermissions') &&
-      !str(params['origin'])
-    ) {
-      refuse("browser-wide permissions would reach seven's origin");
-    }
-    if (method === 'Target.getTargetInfo' && params['targetId'] !== undefined) {
-      refuse('Target.getTargetInfo of another target is not supported on a page session');
-    }
-    if (method === 'Network.setBypassServiceWorker' && params['bypass'] !== true) {
-      refuse("service workers stay bypassed so seven's pages cannot load from cache");
     }
   }
 
