@@ -112,9 +112,9 @@ export async function backend() {
     messages,
     sessionId,
     connection,
-    async command(method, params = {}) {
+    async command(method, params = {}, session = sessionId) {
       const next = ++id;
-      connection.handle({ id: next, method, params, sessionId });
+      connection.handle({ id: next, method, params, sessionId: session });
       await connection.settled();
       return messages.find((message) => message.id === next);
     },
