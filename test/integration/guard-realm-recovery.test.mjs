@@ -179,6 +179,298 @@ test('after an observed commit a context announced early needs the replacement d
   await delivers(f, 26);
 });
 
+for (const frameId of ['root', 'child']) {
+  test(`a default ${frameId} realm can reuse a retired isolated world's number after reload`, async (t) => {
+    const f = await page(t);
+    const old = {
+      id: 24,
+      uniqueId: 'old-isolated',
+      origin: 'chrome-extension://fixture',
+      name: 'fixture-extension',
+      auxData: { frameId: 'root', isDefault: false },
+    };
+    await f.emit(created, { context: old });
+    assert.equal(f.reports(created, 24).length, 0);
+    assert.deepEqual((await f.command('Page.reload')).result, {});
+    await f.emit('Runtime.executionContextsCleared', {});
+    await f.commit();
+    if (frameId === 'child') {
+      f.frames = [child];
+      await f.emit('Page.frameNavigated', { frame: child });
+    }
+    f.nodes.set('realm-24', 11).set(999, 11);
+    await f.announce(24, frameId, ordinary);
+    await f.emit('Runtime.executionContextDestroyed', {
+      executionContextId: 24,
+      executionContextUniqueId: old.uniqueId,
+    });
+    await delivers(f, 24);
+    assert.deepEqual(
+      f.reports(created, 24).map((e) => e.params.context.uniqueId),
+      ['realm-24']
+    );
+  });
+}
+
+for (const reason of [
+  'not retired',
+  'old unique',
+  'not default',
+  'wrong document',
+  'private only',
+]) {
+  test(`a reused realm number is withheld: ${reason}`, async (t) => {
+    const f = await page(t);
+    await f.announce(24, 'root', 'chrome-extension://fixture', 'fixture-extension');
+    if (reason !== 'not retired') {
+      await f.emit('Runtime.executionContextDestroyed', {
+        executionContextId: 24,
+        executionContextUniqueId: 'realm-24',
+      });
+    }
+    await f.commit();
+    const uniqueId = reason === 'old unique' ? 'realm-24' : 'fresh-default';
+    f.nodes.set(uniqueId, reason === 'wrong document' ? 10 : 11).set(999, 11);
+    await f.api.debugger.onEvent.emit(
+      reason === 'private only' ? { tabId: 11, sessionId: 'private' } : { tabId: 11 },
+      created,
+      {
+        context: {
+          id: 24,
+          uniqueId,
+          origin: ordinary,
+          name: '',
+          auxData: { frameId: 'root', isDefault: reason !== 'not default' },
+        },
+      }
+    );
+    await f.command('Runtime.disable');
+    await f.command('Runtime.enable');
+    for (const [method, params] of Object.entries(cases)) {
+      await f.emit(method, params(24));
+      assert.equal(f.reports(method, 24).length, 0, method);
+    }
+    assert.equal(f.reports(created, 24).length, 0);
+  });
+}
+
+async function retiredDefault(t) {
+  const f = await page(t);
+  await f.announce(24, 'root', 'chrome-extension://fixture', 'fixture-extension');
+  await f.emit('Runtime.executionContextsCleared', {});
+  await f.commit();
+  f.nodes.set('replacement', 11).set(999, 11);
+  f.replace = (frameId = 'root', origin = ordinary) =>
+    f.emit(created, {
+      context: {
+        id: 24,
+        uniqueId: 'replacement',
+        origin,
+        name: '',
+        auxData: { frameId, isDefault: true },
+      },
+    });
+  return f;
+}
+
+for (const read of ['treeRead', 'nodeRead']) {
+  test(`a replacement notice retries an unrelated frame change during ${read} without a payload`, async (t) => {
+    const f = await retiredDefault(t);
+    f[read] = async () => {
+      f[read] = undefined;
+      await f.emit('Page.frameAttached', { frameId: 'sibling', parentFrameId: 'root' });
+    };
+    await f.replace();
+    assert.equal(f.reports(created, 24).length, 1);
+  });
+}
+
+for (const allowed of [true, false]) {
+  test(`a moved notice and its queued payload settle across ${allowed ? 'allowed' : 'denied'} setup`, {
+    timeout: 5000,
+  }, async (t) => {
+    const f = await retiredDefault(t);
+    const tree = barrier();
+    const setup = barrier();
+    f.treeRead = () => {
+      f.treeRead = undefined;
+      return tree.wait();
+    };
+    const notice = f.replace();
+    await tree.entered;
+    await f.emit('Page.frameAttached', { frameId: 'sibling', parentFrameId: 'root' });
+    const read = f.api.tabs.get;
+    f.api.tabs.get = async (id) => {
+      await setup.wait();
+      return allowed ? read(id) : { id, url: vault, status: 'complete' };
+    };
+    const checking = f.command('Network.enable');
+    await setup.entered;
+    const payload = f.emit(binding, cases[binding](24));
+    tree.release();
+    try {
+      await new Promise(setImmediate);
+      assert.equal(f.reports(created, 24).length, 0);
+      assert.equal(f.reports(binding, 24).length, 0);
+    } finally {
+      setup.release();
+    }
+    assert.equal(
+      await Promise.race([
+        Promise.all([notice, payload, checking]).then(() => true),
+        new Promise((resolve) => setImmediate(resolve, false)),
+      ]),
+      true,
+      'both deliveries must settle after the setup result'
+    );
+    assert.deepEqual(
+      f.messages
+        .filter((e) => e.params?.context?.id === 24 || e.params?.executionContextId === 24)
+        .map((e) => e.method),
+      allowed ? [created, binding] : []
+    );
+  });
+}
+
+test('a document mismatch does not qualify for an immediate retry even when another frame changes', async (t) => {
+  const f = await retiredDefault(t);
+  f.nodes.set('replacement', 10);
+  f.nodeRead = async () => {
+    f.nodeRead = undefined;
+    await f.emit('Page.frameAttached', { frameId: 'sibling', parentFrameId: 'root' });
+  };
+  await f.replace();
+  assert.equal(f.calls.filter((c) => c.method === 'Page.createIsolatedWorld').length, 1);
+  assert.equal(f.reports(created, 24).length, 0);
+});
+
+test('a replacement notice retries a moved proof only once and enable can resume it', async (t) => {
+  const f = await retiredDefault(t);
+  let checks = 0;
+  f.treeRead = async () => {
+    ++checks;
+    await f.emit('Page.frameAttached', { frameId: 'sibling', parentFrameId: 'root' });
+  };
+  await f.replace();
+  assert.equal(checks, 2);
+  assert.equal(f.reports(created, 24).length, 0);
+  f.treeRead = undefined;
+  await f.command('Runtime.disable');
+  await f.command('Runtime.enable');
+  assert.equal(f.reports(created, 24).length, 1);
+});
+
+for (const origin of ['', '://']) {
+  test(`a replacement srcdoc notice held during the origin check resumes without a payload (${JSON.stringify(origin)})`, {
+    timeout: 5000,
+  }, async (t) => {
+    const f = await retiredDefault(t);
+    const gate = barrier();
+    let nodeReads = 0;
+    f.nodeRead = () => {
+      nodeReads++;
+    };
+    f.originRead = gate.wait;
+    const frame = { ...child, url: 'about:srcdoc', securityOrigin: '://' };
+    f.frames = [frame];
+    const commit = f.emit('Page.frameNavigated', { frame });
+    await gate.entered;
+    try {
+      await f.replace(child.id, origin);
+      assert.equal(f.reports(created, 24).length, 0);
+    } finally {
+      gate.release();
+    }
+    await commit;
+    assert.equal(f.reports(created, 24).length, 1);
+    assert.equal(nodeReads, 2);
+  });
+}
+
+test('a restored ordinary unique ID still needs a matching current document to reclaim its number', async (t) => {
+  const f = await page(t);
+  await f.announce(24, 'root', ordinary);
+  await f.emit('Runtime.executionContextsCleared', {});
+  await f.emit(created, {
+    context: {
+      id: 24,
+      uniqueId: 'hidden-in-between',
+      origin: 'chrome-extension://fixture',
+      name: 'fixture',
+      auxData: { frameId: 'root', isDefault: false },
+    },
+  });
+  await f.emit('Runtime.executionContextsCleared', {});
+  await f.commit();
+  f.nodes.set('realm-24', 10).set(999, 11);
+  await f.announce(24, 'root', ordinary);
+  assert.equal(f.reports(created, 24).length, 1);
+  f.nodes.set('realm-24', 11);
+  await f.emit('Page.frameAttached', { frameId: 'sibling', parentFrameId: 'root' });
+  await f.command('Runtime.disable');
+  await f.command('Runtime.enable');
+  assert.equal(f.reports(created, 24).length, 2);
+});
+
+test('a child missing from the final frame tree cannot reclaim a retired number', async (t) => {
+  const f = await page(t);
+  await f.announce(24, 'root', 'chrome-extension://fixture', 'fixture-extension');
+  await f.emit('Runtime.executionContextsCleared', {});
+  f.frames = [child];
+  await f.emit('Page.frameNavigated', { frame: child });
+  f.nodes.set('fresh-child', 11).set(999, 11);
+  f.nodeRead = () => {
+    f.frames = [];
+  };
+  await f.emit(created, {
+    context: {
+      id: 24,
+      uniqueId: 'fresh-child',
+      origin: ordinary,
+      name: '',
+      auxData: { frameId: child.id, isDefault: true },
+    },
+  });
+  await f.emit(binding, cases[binding](24));
+  assert.equal(f.reports(created, 24).length, 0);
+  assert.equal(f.reports(binding, 24).length, 0);
+});
+
+test('a replaced realm cannot finish verifying after another commit', {
+  timeout: 5000,
+}, async (t) => {
+  const f = await page(t);
+  await f.announce(24, 'root', 'chrome-extension://fixture', 'fixture-extension');
+  await f.emit('Runtime.executionContextsCleared', {});
+  await f.commit();
+  f.nodes.set('fresh-default', 11).set(999, 11);
+  const gate = barrier();
+  f.nodeRead = gate.wait;
+  const notice = f.emit(created, {
+    context: {
+      id: 24,
+      uniqueId: 'fresh-default',
+      origin: ordinary,
+      name: '',
+      auxData: { frameId: 'root', isDefault: true },
+    },
+  });
+  await gate.entered;
+  const pending = f.emit(binding, cases[binding](24));
+  try {
+    await f.command('Runtime.disable');
+    await f.command('Runtime.enable');
+    assert.equal(f.reports(created, 24).length, 0);
+    f.root = { id: 'root', url: ordinary, securityOrigin: ordinary, loaderId: 'next-root' };
+    await f.emit('Page.frameNavigated', { frame: f.root });
+  } finally {
+    gate.release();
+  }
+  await Promise.all([notice, pending]);
+  assert.equal(f.reports(created, 24).length, 0);
+  assert.equal(f.reports(binding, 24).length, 0);
+});
+
 async function earlyRealm(t) {
   const f = await page(t);
   f.frames = [child];
