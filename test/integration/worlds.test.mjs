@@ -133,6 +133,173 @@ function errors(results) {
   );
 }
 
+test('seven delivers ordinary Runtime events after reload and announces the new child context', async (t) => {
+  const page = await client(t, 'seven');
+  const url = 'https://ordinary.test/doc?n=realm-reload';
+  const target = await opened(page, url);
+  try {
+    const session = await attached(page, target);
+    assert.equal(typeof session, 'string');
+    const result = await page.evaluate(
+      async (s, url) => {
+        const send = (method, params = {}) => h.cdp.send(method, params, s);
+        const tree = async () => (await send('Page.getFrameTree')).frameTree;
+        const probe = async (tag) => {
+          const at = h.events.length;
+          const value = await h.evaluate(
+            s,
+            `console.log('${tag}'); realmFixture('${tag}'); setTimeout(() => { throw new Error('${tag}'); }); 1`
+          );
+          const missing = () =>
+            ['Runtime.consoleAPICalled', 'Runtime.bindingCalled', 'Runtime.exceptionThrown'].filter(
+              (method) =>
+                !h.events
+                  .slice(at)
+                  .some(
+                    (e) =>
+                      e.sessionId === s &&
+                      e.method === method &&
+                      JSON.stringify(e.params).includes(tag)
+                  )
+            );
+          await h.until(() => !missing().length, 5000);
+          return { value, missing: missing() };
+        };
+        await send('Page.enable');
+        await send('Runtime.enable');
+        await send('Runtime.addBinding', { name: 'realmFixture' });
+        const before = await probe('realmBeforeReload');
+        for (const next of [url + '-same', 'https://other.test/doc?n=realm-reload', url]) {
+          if (!(await h.land(s, next))) throw new Error('ordinary navigation did not settle');
+        }
+        const previous = (await tree()).frame.loaderId;
+        await send('Page.reload');
+        const reloaded = await h.until(async () => {
+          const root = (await tree()).frame;
+          return (
+            root.loaderId &&
+            root.loaderId !== previous &&
+            root.url === url &&
+            (await h.evaluate(s, 'document.readyState')) === 'complete'
+          );
+        });
+        const after = await probe('realmAfterReload');
+        await h.evaluate(
+          s,
+          `new Promise(resolve => {
+        const child = document.createElement('iframe');
+        child.onload = () => resolve(1);
+        child.src = '/doc?n=realm-child';
+        document.body.append(child);
+      })`
+        );
+        const childId = await h.until(
+          async () =>
+            (await tree()).childFrames?.find(({ frame }) => frame.url.endsWith('n=realm-child'))
+              ?.frame.id
+        );
+        const announced = await h.until(
+          () =>
+            h.events.some(
+              (e) =>
+                e.sessionId === s &&
+                e.method === 'Runtime.executionContextCreated' &&
+                e.params.context.auxData?.isDefault &&
+                e.params.context.auxData.frameId === childId
+            ),
+          5000
+        );
+        return { before, reloaded: !!reloaded, after, child: !!childId, announced: !!announced };
+      },
+      session,
+      url
+    );
+    assert.deepEqual(result, {
+      before: { value: 1, missing: [] },
+      reloaded: true,
+      after: { value: 1, missing: [] },
+      child: true,
+      announced: true,
+    });
+  } finally {
+    await page.evaluate((target) => h.close(target), target);
+  }
+});
+
+test('seven forwards live page logs but not the ordinary backlog replayed by native enable', async (t) => {
+  const page = await client(t, 'seven');
+  const url = 'https://ordinary.test/doc?n=page-log-order';
+  const target = await opened(page, url);
+  try {
+    const session = await attached(page, target);
+    assert.equal(typeof session, 'string');
+    const id = await rawTarget((href) => href === url);
+    const raw = (await chrome.cdp.send('Target.attachToTarget', { targetId: id, flatten: true }))
+      .sessionId;
+    const methods = ['Console.messageAdded', 'Log.entryAdded'];
+    const rawBacklog = new Set();
+    const seen = Promise.withResolvers();
+    const off = chrome.cdp.on((e) => {
+      if (
+        e.sessionId === raw &&
+        methods.includes(e.method) &&
+        JSON.stringify(e.params).includes('page-log-before')
+      ) {
+        rawBacklog.add(e.method);
+        if (rawBacklog.size === 2) seen.resolve();
+      }
+    });
+    const emit = (tag) =>
+      chrome.cdp.send(
+        'Runtime.evaluate',
+        {
+          expression: `new Promise(resolve => { console.log('${tag}'); const img = new Image(); img.onerror = () => resolve(true); img.src = location.origin + '/${tag}.png'; })`,
+          returnByValue: true,
+          awaitPromise: true,
+        },
+        raw
+      );
+    try {
+      await chrome.cdp.send(
+        'Runtime.evaluate',
+        {
+          expression: `const meta = document.createElement('meta'); meta.httpEquiv = 'Content-Security-Policy'; meta.content = "img-src 'none'"; document.head.append(meta);`,
+        },
+        raw
+      );
+      assert.equal((await emit('page-log-before')).result.value, true);
+      for (const domain of ['Console', 'Log']) await chrome.cdp.send(domain + '.enable', {}, raw);
+      await Promise.race([seen.promise, new Promise((resolve) => setTimeout(resolve, 3000))]);
+      assert.equal(rawBacklog.size, 2, 'raw observer saw both native backlog markers');
+      await page.evaluate(async (s) => {
+        for (const domain of ['Console', 'Log']) await h.cdp.send(domain + '.enable', {}, s);
+      }, session);
+      assert.equal((await emit('page-log-after')).result.value, true);
+      const observed = await page.evaluate(
+        async (s, methods) => {
+          const seen = (tag) =>
+            methods.filter((method) =>
+              h.events.some(
+                (e) =>
+                  e.sessionId === s && e.method === method && JSON.stringify(e.params).includes(tag)
+              )
+            );
+          await h.until(() => seen('page-log-after').length === methods.length, 5000);
+          return { backlog: seen('page-log-before'), live: seen('page-log-after') };
+        },
+        session,
+        methods
+      );
+      assert.deepEqual(observed, { backlog: [], live: methods });
+    } finally {
+      off?.();
+      await chrome.cdp.send('Target.detachFromTarget', { sessionId: raw });
+    }
+  } finally {
+    await page.evaluate((id) => h.close(id), target);
+  }
+});
+
 for (const transport of transports) {
   test(`${transport} control: an ordinary page with another extension's content script is drivable, and a client's own isolated world works`, async (t) => {
     const page = await client(t, transport);
