@@ -10,7 +10,6 @@ import { continueGate } from './owned-continue-gate.mjs';
 
 const entries = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const errorPage = 'chrome-error://chromewebdata/';
 
@@ -328,7 +327,7 @@ test('an owned request can release an ordinary navigation', { timeout: 180000 },
   try {
     chrome = await launch({ prepare });
     sw = await worker(chrome);
-    for (const transport of ['seven', 'six-bridge']) {
+    for (const transport of ['seven']) {
       const gates = [['plain owner continue', 'Fetch.continueRequest', {}]];
       if (transport === 'seven') gates.push(...rejected);
       for (const gate of gates)
@@ -351,7 +350,7 @@ test('browser history answers while an owned navigation remains paused', {
   try {
     chrome = await launch({ prepare });
     sw = await worker(chrome);
-    for (const transport of ['seven', 'six-bridge']) {
+    for (const transport of ['seven']) {
       await t.test(transport, (t) =>
         row(t, chrome, sw, site, transport, [
           'plain owner continue',

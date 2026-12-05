@@ -31,22 +31,4 @@ export async function openExtensionPage(page, path) {
   };
 }
 
-export function portCall(page, name, message) {
-  return page.evaluate(
-    async (opts) => {
-      const port = chrome.runtime.connect(opts.extId, { name: opts.name });
-      const answer = await new Promise((resolve) => {
-        port.onMessage.addListener((m) => {
-          if (m?.id === opts.message.id) resolve(m.response);
-        });
-        port.onDisconnect.addListener(() => resolve({ disconnected: true }));
-        port.postMessage(opts.message);
-      });
-      port.disconnect();
-      return answer;
-    },
-    { extId, name, message }
-  );
-}
-
 export const fixtureId = 'ijjffdhhmbfnhfadpaaojpcpkfinpjoa';

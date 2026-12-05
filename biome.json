@@ -3,22 +3,10 @@
   "extends": ["@ai-ecoverse/slicc-shared-web/biome"],
   "overrides": [
     {
-      "includes": [
-        "**/six-sw.js",
-        "**/sidepanel.js",
-        "**/secrets.js",
-        "**/capture-popup.js",
-        "**/picker-popup.js",
-        "**/secrets.html",
-        "**/cws-publish.mjs"
-      ],
+      "includes": ["**/cws-publish.mjs"],
       "linter": { "enabled": false },
       "formatter": { "enabled": false },
       "assist": { "enabled": false }
-    },
-    {
-      "includes": ["six/extension/secrets-entry.ts"],
-      "linter": { "rules": { "style": { "useNamingConvention": "off" } } }
     }
   ]
 }

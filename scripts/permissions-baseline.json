@@ -1,0 +1,15 @@
+{
+  "version": "7.15.18 without notifications",
+  "permissions": [
+    "debugger",
+    "alarms",
+    "tabs",
+    "identity",
+    "storage",
+    "webRequest",
+    "webNavigation",
+    "declarativeNetRequestWithHostAccess",
+    "sidePanel"
+  ],
+  "host_permissions": ["<all_urls>"]
+}

@@ -23,10 +23,9 @@ before(async () => {
 });
 after(() => chrome?.close());
 
-const transports = ['seven', 'six-bridge'];
+const transports = ['seven'];
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 let counter = 0;
 
@@ -60,7 +59,7 @@ for (const transport of transports) {
       const ordinary = name === 'ordinary';
       const url = ordinary ? tagged('c8-newtab-control') : urls[name];
       const doc = tagged('c8-newtab-doc');
-      const reach = transport === 'seven' ? 'Target.activateTarget' : 'Browser.getWindowForTarget';
+      const reach = 'Target.activateTarget';
       const run = await page.evaluate(
         async ({ url, doc, reach, ordinary }) => {
           const created = await h.attempt('Target.createTarget', { url });

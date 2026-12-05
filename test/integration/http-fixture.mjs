@@ -82,7 +82,7 @@ export function lens(chrome) {
       if (alive) return known;
     }
     const page = await chrome.visit(t, 'https://other.test/panel', { expectExtension: false });
-    await page.send('Page.navigate', { url: `chrome-extension://${extId}/secrets.html` });
+    await page.send('Page.navigate', { url: `chrome-extension://${extId}/manifest.json` });
     await page.until(
       () =>
         location.href.startsWith('chrome-extension://') &&

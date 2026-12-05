@@ -4,7 +4,7 @@ import { launch } from '@ai-ecoverse/slicc-shared-web/harness';
 import { copies } from './copies.mjs';
 import { extId } from './extension-page.mjs';
 
-const extPages = ['sidepanel.html', 'secrets.html', 'capture-popup.html', 'picker-popup.html'];
+const extPages = ['sidepanel.html'];
 
 let chrome;
 let copy;

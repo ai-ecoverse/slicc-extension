@@ -11,7 +11,6 @@ import { extId } from './extension-page.mjs';
 
 const entries = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const errorPage = 'chrome-error://chromewebdata/';
 const marker = 'FAKE-HOP-ID';
@@ -297,7 +296,7 @@ test('a blocked hop tab recovers', { timeout: 180000 }, async (t) => {
   let chrome;
   try {
     chrome = await launch({ prepare });
-    for (const transport of ['seven', 'six-bridge']) {
+    for (const transport of ['seven']) {
       for (const variant of ['hop', 'redirect', 'direct', 'pending'])
         await t.test(`${transport} ${variant}`, (t) => row(t, chrome, site, transport, variant));
       await t.test(`${transport} package client`, (t) =>

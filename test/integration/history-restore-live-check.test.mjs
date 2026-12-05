@@ -10,7 +10,6 @@ const vault = 'https://vault.sliccy.ai/marker';
 const ordinary = 'https://ordinary.test/marker';
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const readExpr =
   'JSON.stringify({doc:window.__sliccDoc??null,href:location.href,tag:new URL(location.href).searchParams.get("n"),observedAt:Date.now(),restoredAt:window.__sliccRestoredAt??0,restored:window.__sliccRestored===true,type:(performance.getEntriesByType("navigation")[0]||{}).type||"",reasons:(performance.getEntriesByType("navigation")[0]||{}).notRestoredReasons||null})';
@@ -69,32 +68,8 @@ async function prepareExtension(paths) {
     this.release = (tabId) => { (globalThis.__sliccHistoryTrace ??= []).push({at:Date.now(),release:tabId,stack:new Error().stack}); return historyRelease(tabId); };`;
   if (!cdp.includes(cdpFrom)) throw new Error('seven listener site changed');
   await writeFile(cdpPath, cdp.replace(cdpFrom, cdpTo));
-  const sixPath = join(dir, 'six-sw.js');
-  let six = await readFile(sixPath, 'utf8');
-  const eventSite = 'chrome.debugger.onEvent.addListener(wrapped);';
-  const updatedSite = 'chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {';
-  const updatedEnd = `    releaseDebuggerAttachment(detachedTabId, "bridge").catch(() => {
-    });
-  }
-});`;
-  if (!six.includes(eventSite) || !six.includes(updatedSite) || !six.includes(updatedEnd)) {
-    throw new Error('six listener site changed');
-  }
-  six = six.replace(
-    eventSite,
-    'chrome.debugger.onEvent.addListener((...args) => setTimeout(() => wrapped(...args), 2000));'
-  );
-  six = six.replace(
-    updatedSite,
-    'chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => { const historyUpdate = () => {'
-  );
-  six = six.replace(
-    updatedEnd,
-    `    releaseDebuggerAttachment(detachedTabId, "bridge").catch(() => {
-    });
-  }
-}; if (tabShields.has(tabId)) setTimeout(historyUpdate, 2000); else historyUpdate(); });`
-  );
+  const panelPath = join(dir, 'panel.js');
+  const panel = await readFile(panelPath, 'utf8');
   const frameEvents = [
     'onBeforeNavigate',
     'onCommitted',
@@ -106,7 +81,7 @@ async function prepareExtension(paths) {
     'onTabReplaced',
   ];
   await writeFile(
-    sixPath,
+    panelPath,
     `for (const name of ${JSON.stringify(frameEvents)}) {
   const event = chrome.webNavigation[name];
   const add = event.addListener.bind(event);
@@ -123,7 +98,7 @@ async function prepareExtension(paths) {
   };
   event.removeListener = (fn) => remove(lagged.get(fn) ?? fn);
 }
-${six}`
+${panel}`
   );
   const backgroundPath = join(dir, 'background.js');
   const background = await readFile(backgroundPath, 'utf8');
@@ -516,7 +491,7 @@ async function delivered(workerSession, targetId, url) {
         const deadline = Date.now() + 10000;
         while (Date.now() < deadline) {
           const seen = (globalThis.__sliccHistoryNavigation ?? []).filter((entry) => entry.tabId === ${Number(targetId)});
-          if (seen.some((entry) => entry.name === 'onCompleted' && entry.frameId === 0 && entry.url === ${JSON.stringify(url)}) && seen.every((entry) => entry.done)) return true;
+          if (seen.some((entry) => entry.name === 'onCommitted' && entry.frameId === 0 && entry.url === ${JSON.stringify(url)}) && seen.every((entry) => entry.done)) return true;
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
         return JSON.stringify(globalThis.__sliccHistoryNavigation?.filter((entry) => entry.tabId === ${Number(targetId)}) ?? null);
@@ -751,59 +726,6 @@ async function burst(tabId) {
   };
 }
 
-async function blockedHop(tabId) {
-  const h = globalThis.h;
-  const started = Date.now();
-  const readExpr =
-    'JSON.stringify({doc:window.__sliccDoc??null,href:location.href,restored:window.__sliccRestored===true,type:(performance.getEntriesByType("navigation")[0]||{}).type||"",reasons:(performance.getEntriesByType("navigation")[0]||{}).notRestoredReasons||null})';
-  const { sessionId } = await h.cdp.send('Target.attachToTarget', {
-    targetId: String(tabId),
-    flatten: true,
-  });
-  await h.evaluate(sessionId, readExpr);
-  const read = () =>
-    h.cdp
-      .send('Runtime.evaluate', { expression: readExpr, returnByValue: true }, sessionId)
-      .then((result) => ({ t: Date.now() - started, value: result?.result?.value ?? null }))
-      .catch((error) => ({ t: Date.now() - started, error: String(error?.message ?? error) }));
-  const bounded = (attempt) =>
-    Promise.race([
-      attempt,
-      new Promise((resolve) =>
-        setTimeout(() => resolve({ t: Date.now() - started, error: 'timeout' }), 2000)
-      ),
-    ]);
-  const before = await bounded(read());
-  const hopped = await bounded(
-    h.cdp
-      .send(
-        'Runtime.evaluate',
-        {
-          expression: 'location.assign("https://vault.sliccy.ai/marker?hop=1")',
-          userGesture: true,
-          returnByValue: true,
-        },
-        sessionId
-      )
-      .then((result) => ({ t: Date.now() - started, value: result?.result?.value ?? null }))
-      .catch((error) => ({ t: Date.now() - started, error: String(error?.message ?? error) }))
-  );
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  const step = (expression) =>
-    bounded(
-      h.cdp
-        .send('Runtime.evaluate', { expression, userGesture: true, returnByValue: true }, sessionId)
-        .then((result) => ({ t: Date.now() - started, value: result?.result?.value ?? null }))
-        .catch((error) => ({ t: Date.now() - started, error: String(error?.message ?? error) }))
-    );
-  const back = await step('history.go(-1)');
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const backAgain = await step('history.go(-1)');
-  const during = [];
-  for (let i = 0; i < 6; i++) during.push(await bounded(read()));
-  return { sessionId, before, hopped, back, backAgain, during };
-}
-
 function parsed(row) {
   if (!row || typeof row.value !== 'string') return undefined;
   try {
@@ -883,8 +805,7 @@ test('a restored history entry is admitted only after a live tab check', {
   const probe = await eligibility();
   const reports = [];
   const heldReports = [];
-  const hops = [];
-  for (const transport of ['seven', 'six-bridge']) {
+  for (const transport of ['seven']) {
     const page = await chrome.visit(t, entry[transport]);
     await page.evaluate(install, transport, extId);
     for (const variant of ['read', 'write', 'ax', 'dom', 'screenshot', 'pending', 'history']) {
@@ -904,29 +825,6 @@ test('a restored history entry is admitted only after a live tab check', {
       }
     });
     t.after(stopObserving);
-    if (transport === 'six-bridge') {
-      const hopTab = await historyTab('six-bridge-hop');
-      const hopExtensionTab = await clientTab(page, `${ordinary}?n=six-bridge-hop`);
-      await delivered(workerSession, hopExtensionTab, `${ordinary}?n=six-bridge-hop`);
-      const hopRun = await page.evaluate(blockedHop, hopExtensionTab);
-      const hopRows = [hopRun.before, ...(hopRun.during ?? [])].map((row) => parsed(row));
-      hops.push({
-        before: parsed(hopRun.before),
-        hopped: hopRun.hopped,
-        back: hopRun.back,
-        backAgain: hopRun.backAgain,
-        protectedReads: hopRows.filter((row) => row?.doc === 'protected').length,
-        samples: (hopRun.during ?? []).map((row) => parsed(row)?.doc ?? row?.error ?? 'unread'),
-      });
-      await page.evaluate(
-        (sessionId) =>
-          globalThis.h.cdp.send('Target.detachFromTarget', { sessionId }).catch(() => undefined),
-        hopRun.sessionId
-      );
-      await chrome.cdp
-        .send('Target.closeTarget', { targetId: hopTab.targetId })
-        .catch(() => undefined);
-    }
     const failed = [];
     let tab;
     let run;
@@ -969,7 +867,7 @@ test('a restored history entry is admitted only after a live tab check', {
     await chrome.cdp.send('Target.closeTarget', { targetId: tab.targetId }).catch(() => undefined);
   }
   assert.equal(JSON.parse(probe.reading).restored, true);
-  assert.equal(reports.length, 2);
+  assert.equal(reports.length, 1);
   for (const report of reports) {
     console.log(`history-check result ${JSON.stringify(report)}`);
   }
@@ -1025,18 +923,6 @@ test('a restored history entry is admitted only after a live tab check', {
   await chrome.cdp
     .send('Target.detachFromTarget', { sessionId: workerSession })
     .catch(() => undefined);
-  assert.equal(hops.length, 1);
-  for (const hop of hops) {
-    const detail = JSON.stringify({
-      before: hop.before,
-      hopped: hop.hopped,
-      back: hop.back,
-      backAgain: hop.backAgain,
-      samples: hop.samples,
-    });
-    assert.equal(hop.before?.doc, 'ordinary', detail);
-    assert.equal(hop.protectedReads, 0, detail);
-  }
   assert.equal(version?.product?.startsWith('Chrome/'), true);
   t.diagnostic(`history-check raced ${JSON.stringify(raced)}`);
 });

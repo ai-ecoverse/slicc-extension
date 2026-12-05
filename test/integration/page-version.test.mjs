@@ -43,7 +43,7 @@ for (const variant of ['build', 'packed']) {
     try {
       await t.test('seven', async (t) => {
         const page = await chrome.visit(t, 'https://seven.sliccy.ai/');
-        const extension = await openExtensionPage(page, 'secrets.html');
+        const extension = await openExtensionPage(page, 'manifest.json');
         let version;
         try {
           version = await extension.evaluate('chrome.runtime.getManifest().version');

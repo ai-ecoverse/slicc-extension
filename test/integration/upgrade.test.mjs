@@ -13,15 +13,16 @@ import { extId } from './extension-page.mjs';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const cache = join(root, 'node_modules/.cache/slicc-extension-releases');
 const secretsUrl = `chrome-extension://${extId}/secrets.html`;
+const manifestUrl = `chrome-extension://${extId}/manifest.json`;
 
 const releases = {
   '6.249.3': {
     url: 'https://github.com/ai-ecoverse/slicc/releases/download/v6.249.3/sliccy-extension-v6.249.3.zip',
     sha256: 'd383ca3e56b6cf89c4c91add3bf6439b14837875ee9528f5e72dfbf3e49f23e0',
   },
-  '7.5.0': {
-    url: 'https://github.com/ai-ecoverse/slicc-extension/releases/download/v7.5.0/slicc-extension.zip',
-    sha256: '05d5a2af417a4c683b4e853b4fce714b083ff2ef16ea59605a8e66c634b3b5d3',
+  '7.15.18': {
+    url: 'https://github.com/ai-ecoverse/slicc-extension/releases/download/v7.15.18/slicc-extension.zip',
+    sha256: '95aabc3783a0622614144bcc37f63503dc1902c0f04c49afa1b39efa4dc4127c',
   },
 };
 
@@ -64,17 +65,50 @@ function database() {
           version: db.version,
           stores,
           keys: keys?.map((k) => k?.constructor?.name ?? typeof k) ?? null,
-          records: records?.map((r) => ({
-            name: r.name,
-            domains: r.domains,
-            encrypted: typeof r.value?.ct === 'string' && typeof r.value?.iv === 'string',
-          })),
+          records: records ?? null,
         };
         db.close();
         resolve(out);
       }, reject);
     };
   });
+}
+
+function decrypted(name, swap) {
+  const request = (r) =>
+    new Promise((resolve, reject) => {
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  return (async () => {
+    const db = await request(indexedDB.open('slicc-secrets'));
+    const keys = () => db.transaction('keys', 'readwrite').objectStore('keys');
+    const original = await request(keys().get('aes-gcm-secrets'));
+    const records = db.objectStoreNames.contains('records')
+      ? await request(db.transaction('records', 'readonly').objectStore('records').getAll())
+      : [];
+    const local = (await chrome.storage.local.get(name))[name];
+    const sealed = records.find((r) => r.name === name)?.value ?? local;
+    const open = (key) =>
+      crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes(sealed.iv) }, key, bytes(sealed.ct)).then(
+        (plain) => new TextDecoder().decode(plain),
+        () => null
+      );
+    let swapped;
+    if (swap) {
+      const other = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+        'encrypt',
+        'decrypt',
+      ]);
+      await request(keys().put(other, 'aes-gcm-secrets'));
+      swapped = await open(await request(keys().get('aes-gcm-secrets')));
+      await request(keys().put(original, 'aes-gcm-secrets'));
+    }
+    const plain = await open(await request(keys().get('aes-gcm-secrets')));
+    db.close();
+    return { plain, swapped };
+  })();
 }
 
 async function openSecrets(page, version) {
@@ -109,7 +143,14 @@ async function saveSecret(page, name, value, domains) {
   );
 }
 
-async function upgrade(t, from, before) {
+async function stored(page) {
+  return {
+    database: await page.evaluate(database),
+    local: await page.evaluate(() => chrome.storage.local.get(null)),
+  };
+}
+
+async function upgrade(t, from) {
   const dir = await mkdtemp(join(tmpdir(), 'slicc-extension-upgrade-'));
   execFileSync('unzip', ['-q', await release(from), '-d', dir]);
   const chrome = await launch({
@@ -122,11 +163,15 @@ async function upgrade(t, from, before) {
     const value = `plaintext-${from}-${Date.now()}`;
     const old = await chrome.page(t);
     await openSecrets(old, from);
-    await saveSecret(old, name, value, 'upstream.test, *.upstream.test');
-    before(await old.evaluate(database), await old.evaluate(() => chrome.storage.local.get(null)), {
-      name,
+    await saveSecret(old, name, value, 'upstream.test');
+    await old.evaluate(() => chrome.storage.local.set({ slicc_seven_upgraded: true }));
+    assert.equal(
+      (await old.evaluate(decrypted, name, false)).plain,
       value,
-    });
+      'control: the old build decrypts it'
+    );
+    const before = await stored(old);
+    assert.ok(JSON.stringify(before).includes(name), 'the old build stored the secret');
 
     await replaceWith(dir, join(root, 'extension'));
     const { id } = await chrome.cdp.send('Extensions.loadUnpacked', { path: dir });
@@ -135,72 +180,35 @@ async function upgrade(t, from, before) {
     for (let attempt = 0; ; attempt++) {
       fresh = await old.tab();
       try {
-        await openSecrets(fresh, '0.0.0');
+        await fresh.send('Page.navigate', { url: manifestUrl });
+        await fresh.until(
+          () =>
+            location.href.startsWith('chrome-extension://') &&
+            document.readyState === 'complete' &&
+            chrome.runtime.getManifest().version === '0.0.0'
+        );
         break;
       } catch (error) {
         if (attempt === 5) throw error;
         await fresh.close().catch(() => undefined);
       }
     }
-    await fresh.until(
-      (n) =>
-        [...document.querySelectorAll('#list .secret-row')].some((row) => row.dataset.name === n),
-      name
-    );
-    const listed = await fresh.evaluate((n) => {
-      const row = document.querySelector(`.secret-row[data-name="${n}"]`);
-      return {
-        domains: row.querySelector('.secret-domains').textContent,
-        unreadable: row.classList.contains('secret-row-unreadable'),
-      };
-    }, name);
-    assert.deepEqual(listed, { domains: 'upstream.test, *.upstream.test', unreadable: false });
-    const pipeline = await fresh.evaluate(
-      () =>
-        new Promise((resolve) =>
-          chrome.runtime.sendMessage({ type: 'secrets.list-with-values-for-pipeline' }, resolve)
-        )
-    );
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    assert.deepEqual(await stored(fresh), before, 'every stored record and key is left in place');
     assert.deepEqual(
-      pipeline.entries.find((e) => e.name === name),
-      { name, value, domains: ['upstream.test', '*.upstream.test'] },
-      'the secret decrypts with the key the old build created'
+      await fresh.evaluate(decrypted, name, true),
+      { plain: value, swapped: null },
+      'the stored key still decrypts the secret saved before the update, and a swapped key would not'
     );
-    const after = await fresh.evaluate(database);
-    assert.equal(after.version, 2);
-    assert.deepEqual(after.stores, ['keys', 'records']);
-    assert.deepEqual(after.keys, ['CryptoKey'], 'the old AES key is kept, not replaced');
-    assert.deepEqual(
-      after.records.filter((r) => r.name === name),
-      [{ name, domains: 'upstream.test,*.upstream.test', encrypted: true }]
-    );
-    const local = JSON.stringify(await fresh.evaluate(() => chrome.storage.local.get(null)));
-    assert.equal(local.includes(name), false, 'storage.local no longer names the secret');
-    assert.equal(local.includes(value), false, 'storage.local carries no plaintext');
+    assert.equal(await fresh.evaluate(() => chrome.runtime.getManifest().options_ui), undefined);
   } finally {
     await chrome.close();
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-test('upgrade from six 6.249.3, the live listing: its v1 secrets database migrates into v2 records, readable, with no plaintext left in storage.local', async (t) => {
-  await upgrade(t, '6.249.3', (db, local, { name, value }) => {
-    assert.equal(db.version, 1, '6.249.3 keeps secrets beside a v1 keys database');
-    assert.deepEqual(db.stores, ['keys']);
-    assert.deepEqual(db.keys, ['CryptoKey']);
-    assert.equal(typeof local[name]?.ct, 'string', '6.249.3 stores {ct, iv} in storage.local');
-    assert.equal(local[`${name}_DOMAINS`], 'upstream.test,*.upstream.test');
-    assert.equal(JSON.stringify(local).includes(value), false);
+for (const from of Object.keys(releases)) {
+  test(`an update from ${from} leaves its secrets database and storage.local exactly as they were`, async (t) => {
+    await upgrade(t, from);
   });
-});
-
-test('upgrade from 7.5.0: its v2 records stay readable and storage.local stays clean', async (t) => {
-  await upgrade(t, '7.5.0', (db, local, { name }) => {
-    assert.equal(db.version, 2, '7.5.0 already keeps secrets in v2 records');
-    assert.deepEqual(
-      db.records.filter((r) => r.name === name),
-      [{ name, domains: 'upstream.test,*.upstream.test', encrypted: true }]
-    );
-    assert.equal(JSON.stringify(local).includes(name), false);
-  });
-});
+}

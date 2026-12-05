@@ -35,28 +35,3 @@ export const seven = `  async checkContent(tabId, method, params = {}) {
     if (!Array.isArray(frames) || frames.length === 0) refusal();
     if (frames.some((frame) => frame.errorOccurred === true && anyProtected(frame.url))) refusal();
   }`;
-
-export const six = `  private async checkContent(method: string, params: CDPPayload = {}): Promise<void> {
-    if (method === 'IO.read' && this.streams.get(str(params['handle']) ?? '')?.page === false)
-      return;
-    const reads = errorPageRead(method);
-    const frameId = str(params['frameId']);
-    if (!reads && frameId === undefined) return;
-    const tree = await shieldProbe(this.send('Page.getFrameTree', {})).catch(() =>
-      refuse(PROTECTED_RULES.refusal)
-    );
-    const root = frameIn(tree['frameTree'], undefined);
-    const url = str(root?.['url']);
-    const origin = str(root?.['securityOrigin']);
-    if (!root || !str(root['id']) || !url || origin === undefined) refuse(PROTECTED_RULES.refusal);
-    if (frameId !== undefined && !frameIn(tree['frameTree'], frameId))
-      refuse(PROTECTED_RULES.refusal);
-    if (!reads) return;
-    if (urlProtected(url) || urlProtected(origin) || treeNamesProtected(tree['frameTree'], true))
-      refuse(PROTECTED_RULES.refusal);
-    if (method.startsWith('Runtime.')) return;
-    const hidden = await shieldProbe(this.readErrorFrames().then((blocked) => ({ blocked }))).catch(
-      () => refuse(PROTECTED_RULES.refusal)
-    );
-    if (hidden['blocked'] !== false) refuse(PROTECTED_RULES.refusal);
-  }`;

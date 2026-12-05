@@ -1,3 +1,4 @@
+import { extractManifestFromZip } from './cws-live.mjs';
 import { isMain } from './is-main.mjs';
 import { createSign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -211,8 +212,21 @@ export async function publishRelease(opts = {}) {
       `Version ${config.version} is not greater than the live Chrome Web Store version ${highest}. Refusing to publish.`
     );
   }
-  log.log(`Live version ${highest}, publishing ${config.version}`);
   const zipBytes = readZip();
+  const packed = await Promise.resolve()
+    .then(() => extractManifestFromZip(zipBytes))
+    .then(
+      (manifest) => manifest.version,
+      (err) => {
+        throw new Error(`The release ZIP has no readable manifest.json (${err.message}). Refusing to publish.`);
+      }
+    );
+  if (packed !== config.version) {
+    throw new Error(
+      `The release ZIP carries version ${packed}, not the release ${config.version}. Refusing to publish.`
+    );
+  }
+  log.log(`Live version ${highest}, publishing ${config.version}`);
   log.log(`Uploading ${zipBytes.length} bytes to ${name}`);
   const uploadRes = await expectJson(
     await f(`https://chromewebstore.googleapis.com/upload/v2/${name}:upload`, {

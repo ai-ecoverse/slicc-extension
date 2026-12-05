@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkLivePermissions } from '../../scripts/check-live-permissions.mjs';
-import { checkSixFloor } from '../../scripts/check-six-floor.mjs';
 
 const release = { version: '7.13.0', permissions: ['storage'] };
 const live = { version: '7.12.0', permissions: ['storage'] };
@@ -26,7 +25,6 @@ function crx(manifest) {
 }
 
 const checks = {
-  floor: (opts) => checkSixFloor(release, { tag: 'v6.256.4' }, opts),
   permissions: (opts) => checkLivePermissions(release, opts),
 };
 
@@ -39,7 +37,7 @@ for (const [name, check] of Object.entries(checks)) {
         const delays = [];
         const result = await check({
           sleepImpl: async (ms) => delays.push(ms),
-          readUpstream: async () => {
+          readBaseline: async () => {
             fallbackCalls++;
             return live;
           },
@@ -61,14 +59,9 @@ for (const [name, check] of Object.entries(checks)) {
         const failed = ['exhausted', '404', 'malformed'].includes(scenario);
         assert.equal(attempts, scenario === 'exhausted' ? 3 : failed ? 1 : 2);
         assert.deepEqual(delays, scenario === 'exhausted' ? [1000, 3000] : failed ? [] : [1000]);
-        if (name === 'permissions') {
-          assert.equal(result.ok, true);
-          assert.equal(result.source, failed ? 'upstream' : 'live');
-          assert.equal(fallbackCalls, failed ? 1 : 0);
-        } else {
-          assert.equal(result.ok, !failed);
-          if (failed) assert.match(result.error, /Failing closed/);
-        }
+        assert.equal(result.ok, true);
+        assert.equal(result.source, failed ? 'pinned' : 'live');
+        assert.equal(fallbackCalls, failed ? 1 : 0);
         if (scenario === 'exhausted') {
           assert.match(result.error ?? result.liveError, /fetch failed \(3 attempts\)/);
         }
@@ -88,11 +81,11 @@ test('permissions: exhausted retries still fail when the pinned baseline is unre
       attempts++;
       throw new TypeError('fetch failed');
     },
-    readUpstream: async () => {
-      throw new Error('hash mismatch');
+    readBaseline: async () => {
+      throw new Error('baseline unreadable');
     },
   });
   assert.equal(attempts, 3);
   assert.equal(result.ok, false);
-  assert.match(result.error, /fetch failed \(3 attempts\).*hash mismatch/);
+  assert.match(result.error, /fetch failed \(3 attempts\).*baseline unreadable/);
 });

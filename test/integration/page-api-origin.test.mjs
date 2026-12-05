@@ -290,7 +290,9 @@ test('excluded labels and the apex stay without the page API', { timeout: 30000 
   }
 });
 
-test('www without a real origin is refused by the bridge pin', { timeout: 60000 }, async (t) => {
+test('www without a real origin gets neither the page API nor an extension port', {
+  timeout: 60000,
+}, async (t) => {
   const url = 'https://www.sliccy.ai/page-api-doc?sandbox=1&who=www';
   await chrome.visit(t, url, { expectExtension: false });
   const target = await waitPage(url);
@@ -298,25 +300,10 @@ test('www without a real origin is refused by the bridge pin', { timeout: 60000 
   const pageReport = await probeTarget(target.targetId);
   assert.equal(pageReport.windowOrigin, 'null');
   assert.equal(pageReport.typeofApi, 'undefined');
-  const bridge = await evalTarget(
-    target.targetId,
-    `(() => new Promise((resolve) => {
-      const port = chrome.runtime.connect(${JSON.stringify(extId)}, { name: 'slicc.cdp-bridge' });
-      const timer = setTimeout(() => resolve({ outcome: 'timeout' }), 3000);
-      port.onMessage.addListener((msg) => {
-        clearTimeout(timer);
-        resolve({ outcome: 'message', kind: msg.kind, reason: msg.reason });
-      });
-      port.onDisconnect.addListener(() => {
-        clearTimeout(timer);
-        resolve({ outcome: 'disconnect' });
-      });
-      port.postMessage({ bridge: 1, channelId: crypto.randomUUID(), kind: 'handshake.hello' });
-    }))()`
+  assert.equal(
+    await evalTarget(target.targetId, 'typeof globalThis.chrome?.runtime?.connect'),
+    'undefined'
   );
-  assert.equal(bridge.outcome, 'message');
-  assert.equal(bridge.kind, 'handshake.rejected');
-  assert.equal(bridge.reason, 'origin-not-allowed');
 });
 
 test('trusted requires a matching https origin', () => {
@@ -335,7 +322,7 @@ test('trusted requires a matching https origin', () => {
   );
   assert.equal(
     trusted(
-      { id, url: `chrome-extension://${id}/secrets.html`, origin: `chrome-extension://${id}` },
+      { id, url: `chrome-extension://${id}/sidepanel.html`, origin: `chrome-extension://${id}` },
       id
     ),
     false

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -77,11 +76,11 @@ export async function resolveBaseline(opts = {}) {
     liveError = err.message;
   }
   try {
-    const manifest = validateManifest(await (opts.readUpstream ?? readUpstreamManifest)());
-    return { source: 'upstream', manifest, liveError };
+    const manifest = validateManifest(await (opts.readBaseline ?? readBaselineManifest)());
+    return { source: 'pinned', manifest, liveError };
   } catch (err) {
     throw new Error(
-      `live listing manifest unreadable (${liveError}) and upstream six manifest unreadable (${err.message})`
+      `live listing manifest unreadable (${liveError}) and the pinned baseline unreadable (${err.message})`
     );
   }
 }
@@ -112,23 +111,8 @@ export async function checkLivePermissions(release, opts = {}) {
   return { ...result, ok: true };
 }
 
-export function pinnedManifest(text, upstream) {
-  const pin = upstream?.manifestSha256;
-  if (typeof pin !== 'string' || !/^[0-9a-f]{64}$/.test(pin)) {
-    throw new Error('six/upstream.json pins no manifestSha256');
-  }
-  const actual = createHash('sha256').update(text).digest('hex');
-  if (actual !== pin) {
-    throw new Error(`six/manifest.json sha256 ${actual} is not the pinned ${pin}`);
-  }
-  return JSON.parse(text);
-}
-
-export function readUpstreamManifest() {
-  return pinnedManifest(
-    readFileSync(resolve(root, 'six/manifest.json')),
-    JSON.parse(readFileSync(resolve(root, 'six/upstream.json'), 'utf8'))
-  );
+export function readBaselineManifest() {
+  return JSON.parse(readFileSync(resolve(root, 'scripts/permissions-baseline.json'), 'utf8'));
 }
 
 export function readAllowed() {
@@ -150,9 +134,9 @@ if (isMain(import.meta.url)) {
     process.exit(1);
   }
   const result = await checkLivePermissions(release, { allowed: readAllowed() });
-  if (result.source === 'upstream') {
+  if (result.source === 'pinned') {
     process.stderr.write(
-      `::warning::PERMISSION GUARD BASELINE IS THE UPSTREAM SIX MANIFEST, NOT THE LIVE LISTING: ${result.liveError}\n`
+      `::warning::PERMISSION GUARD BASELINE IS scripts/permissions-baseline.json, NOT THE LIVE LISTING: ${result.liveError}\n`
     );
   }
   if (!result.ok) {

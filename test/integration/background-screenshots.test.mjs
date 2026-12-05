@@ -12,9 +12,8 @@ after(() => chrome?.close());
 
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
-const colour = { seven: [20, 180, 60], 'six-bridge': [200, 40, 160] };
+const colour = { seven: [20, 180, 60] };
 const BUDGET = 10000;
 let serial = 0;
 

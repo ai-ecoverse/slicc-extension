@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 import { NOT_ALLOWED } from './fixtures/cdp-675-extension-backend.mjs';
 
@@ -23,17 +22,6 @@ function frame(url) {
   return { id: 'ROOT', loaderId: 'L1', url, securityOrigin, mimeType: 'text/html' };
 }
 const tree = (url) => ({ frameTree: { frame: frame(url) } });
-
-const bundled = await build({
-  entryPoints: ['six/extension/cdp-shield.ts'],
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'node',
-});
-const { TabShield, Bounded } = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
-);
 
 const CONTENT = [
   ['DOM.getDocument', {}],
@@ -97,7 +85,7 @@ async function fixture(transport, { tabUrl, treeUrl, histUrl, tab }) {
   let close = () => {};
   let control;
   let attachError = '';
-  if (transport === 'seven') {
+  {
     const connection = listen(
       {
         name: 'slicc-fetch',
@@ -129,22 +117,6 @@ async function fixture(transport, { tabUrl, treeUrl, histUrl, tab }) {
       control = { connection };
     }
     close = () => connection.close();
-  } else {
-    const shield = new TabShield(
-      send,
-      () => {},
-      new Bounded(200),
-      readTab,
-      async () => [{ frameId: 0, url: tabUrl, errorOccurred: false }]
-    );
-    try {
-      await shield.install();
-      control = { shield };
-      command = (method, params = {}) => shield.command(method, params, send);
-    } catch (e) {
-      attachError = String(e.message);
-      control = { shield };
-    }
   }
   return {
     attachError,
@@ -168,35 +140,22 @@ async function fixture(transport, { tabUrl, treeUrl, histUrl, tab }) {
       reads = 0;
     },
     mutateRestoreEarlyReturn() {
-      if (transport === 'seven') {
-        const conn = control.connection;
-        const orig = conn.committed.bind(conn);
-        conn.committed = async function (tabId) {
-          const raw = await readTab(tabId);
-          const url = String(raw?.url ?? '');
-          if (['view-source', 'blob', 'filesystem'].some((s) => url.startsWith(`${s}:`))) return;
-          return orig(tabId);
-        };
-        return () => {
-          conn.committed = orig;
-        };
-      }
-      const shield = control.shield;
-      const orig = shield.committed.bind(shield);
-      shield.committed = async function () {
-        const tab = await readTab(1);
-        const url = String(tab?.url ?? '');
+      const conn = control.connection;
+      const orig = conn.committed.bind(conn);
+      conn.committed = async function (tabId) {
+        const raw = await readTab(tabId);
+        const url = String(raw?.url ?? '');
         if (['view-source', 'blob', 'filesystem'].some((s) => url.startsWith(`${s}:`))) return;
-        return orig();
+        return orig(tabId);
       };
       return () => {
-        shield.committed = orig;
+        conn.committed = orig;
       };
     },
   };
 }
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   for (const scheme of schemes) {
     const ord = wrap(scheme, ordinary);
     const protVault = wrap(scheme, vault);
@@ -288,11 +247,7 @@ for (const transport of ['seven', 'six-bridge']) {
         histUrl: ord,
       });
       t.after(f.close);
-      if (transport === 'seven') {
-        assert.match(f.attachError, /slicc: refused:/);
-      } else {
-        assert.match(f.attachError, /slicc: refused:/);
-      }
+      assert.match(f.attachError, /slicc: refused:/);
     });
 
     test(`${transport}: ${scheme} mirror lag after attach refuses content on protected tree`, async (t) => {
