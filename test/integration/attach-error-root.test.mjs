@@ -390,20 +390,20 @@ for (const transport of ['seven']) {
     assert.ok(disableAt > enableAt);
   });
 
-  test(`${transport}: sign-in-marked failed URL is refused; plain stays attachable`, async () => {
+  test(`${transport}: a failed URL that may carry OAuth parameters is refused; plain stays attachable`, async () => {
     const title = 'Missing page';
     let deep = ' ';
     for (let i = 0; i < 12; i += 1) deep = encodeURIComponent(deep);
-    for (const marked of [
+    for (const carrier of [
       `${ordinaryFailed}?client_id=abc`,
       `${ordinaryFailed}?redirect_uri=https://app.test/cb`,
       `${ordinaryFailed}/auth/callback`,
       `${ordinaryFailed}?q=%E0%A4%A`,
       `${ordinaryFailed}?q=${deep}`,
     ]) {
-      const out = await run(() => ({ url: marked, title, status: 'complete' }), {
-        tree: errorTree(marked),
-        navUrl: marked,
+      const out = await run(() => ({ url: carrier, title, status: 'complete' }), {
+        tree: errorTree(carrier),
+        navUrl: carrier,
       });
       assertRefused(out);
     }
