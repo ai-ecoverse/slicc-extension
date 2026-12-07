@@ -2193,7 +2193,7 @@ class Connection {
     if (!tab?.setupLock || replying || !errorContentMethod(method, raw.url, params)) return;
     await this.refreshSetupLock(tabId, tab);
     if (tab.setupLock) refusal();
-    if (tab.missedRealms) await this.replayMissed(tabId, tab);
+    if (tab.missedRealms && !tab.unlocking) await this.replayMissed(tabId, tab);
   }
 
   async admit(tabId, tab, method, params, sessionId) {
@@ -2362,14 +2362,17 @@ class Connection {
       session.tabId === tabId &&
       this.state.sessions.get(sessionId) === session &&
       this.tabState(tabId) === tab &&
-      tab.originRevision === revision &&
       !this.closed;
-    const raw = await readTab(this.api, tabId);
     const tree = (await frameTree((m, p) => this.send(tabId, m, p)))?.frameTree;
     const root = tree?.frame;
     if (!current() || !root?.id || root.id !== tab.mainFrameId || !root.loaderId) refusal();
     const liveSeal = needsTreeProjection(root);
-    if (!sealedRoot(tab) && !liveSeal && optional) return undefined;
+    if (!sealedRoot(tab) && !liveSeal && optional) {
+      if (frameContentProtected(root)) refusal();
+      return undefined;
+    }
+    const raw = await readTab(this.api, tabId);
+    if (!current() || tab.originRevision !== revision) refusal();
     if (sealedRoot(tab) && root.loaderId !== tab.documents.frames.get(root.id)?.loaderId) refusal();
     if (tab.sealedFailedUrl || liveSeal) {
       const expected = tab.sealedFailedUrl ? { url: tab.sealedFailedUrl } : raw;
@@ -2380,7 +2383,7 @@ class Connection {
       await demandTab(raw);
     }
     await this.resolveTree(tabId, tree);
-    if (!current()) refusal();
+    if (!current() || tab.originRevision !== revision) refusal();
     return sealedTreePage(tree, tab);
   }
 
@@ -2388,16 +2391,7 @@ class Connection {
     const { method, sessionId } = message;
     const session = this.sessionOf(sessionId);
     const before = await this.sealedTreeSnapshot(tabId, tab, sessionId, true);
-    if (!before) {
-      const result = await this.ordinarySessionCommand(message, params, tabId, tab, session);
-      if (
-        needsTreeProjection(result?.frameTree?.frame) ||
-        (await this.sealedTreeSnapshot(tabId, tab, sessionId, true))
-      )
-        refusal();
-      if (this.state.sessions.get(sessionId) !== session) refusal();
-      return result;
-    }
+    if (!before) return this.ordinaryTreeCommand(message, params, tabId, tab, session);
     const decision = guard.command({ page: before, method, params });
     if (decision.action !== 'allow' || decision.replyFilter !== 'frameTree') refusal();
     const observed = { revision: before.revision, mixed: guard.page(before).mixed };
@@ -2407,6 +2401,22 @@ class Connection {
     const after = await this.sealedTreeSnapshot(tabId, tab, sessionId);
     if (this.state.sessions.get(sessionId) !== session) refusal();
     return projectSealedTree(method, params, after, result, observed);
+  }
+
+  async ordinaryTreeCommand(message, params, tabId, tab, session) {
+    const { sessionId } = message;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const result = await this.ordinarySessionCommand(message, params, tabId, tab, session);
+      const revision = this.frameTrees.get(result.frameTree);
+      if (
+        needsTreeProjection(result?.frameTree?.frame) ||
+        (await this.sealedTreeSnapshot(tabId, tab, sessionId, true))
+      )
+        refusal();
+      this.requireSession(sessionId, session);
+      if (revision === tab.originRevision) return result;
+    }
+    unsettled();
   }
 
   async sessionCommand(message, params, claim) {

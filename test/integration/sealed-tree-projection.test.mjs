@@ -74,6 +74,46 @@ test('sealed page tree reads project both replies without releasing root resourc
   }
 });
 
+test('an ordinary revision change discards the sampled resource reply and publishes a fresh one', async (t) => {
+  const f = await backend();
+  t.after(f.close);
+  const send = f.api.debugger.sendCommand;
+  const url = 'https://ordinary.test/';
+  const current = {
+    id: 'root',
+    loaderId: 'ordinary-document',
+    url,
+    securityOrigin: new URL(url).origin,
+  };
+  const stale = { ...resource, url: url + 'before.png' };
+  let reads = 0;
+  let moved = false;
+  let publishing = false;
+  const ordinary = f.connection.ordinarySessionCommand.bind(f.connection);
+  f.connection.ordinarySessionCommand = async (...args) => {
+    const result = await ordinary(...args);
+    publishing = true;
+    return result;
+  };
+  f.api.debugger.sendCommand = async (source, method, params) => {
+    if (method === 'Page.getResourceTree') {
+      return { frameTree: { frame: current, resources: [++reads === 1 ? stale : resource] } };
+    }
+    const result = await send(source, method, params);
+    if (publishing && method === 'Page.getFrameTree' && !moved) {
+      moved = true;
+      await f.api.webNavigation.onCommitted.emit({ tabId: 11, frameId: 0, url });
+    }
+    return result;
+  };
+  const reply = await f.command('Page.getResourceTree');
+  assert.equal(reply.error, undefined);
+  assert.equal(reply.result.frameTree.frame.url, url);
+  assert.deepEqual(reply.result.frameTree.resources, [resource]);
+  assert.ok(moved);
+  assert.equal(reads, 2);
+});
+
 test('a live sealed root projects frame and resource trees before the commit notification arrives', async (t) => {
   const f = await backend();
   t.after(f.close);

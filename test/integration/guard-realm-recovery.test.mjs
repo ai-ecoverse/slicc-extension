@@ -140,6 +140,74 @@ test('an ordinary root realm first seen during a sealed child resumes without to
   await delivers(f, 24);
 });
 
+test('independent ordinary admission does not join the commit already replaying held realms', {
+  timeout: 5000,
+}, async (t) => {
+  const f = await page(t);
+  const failed = {
+    id: 'root',
+    loaderId: 'blocked',
+    url: 'chrome-error://chromewebdata/',
+    securityOrigin: '://',
+    unreachableUrl: vault,
+  };
+  const frame = {
+    id: 'root',
+    loaderId: 'recovered',
+    url: ordinary + '/recovered',
+    securityOrigin: ordinary,
+  };
+  f.root = frame;
+  await f.emit('Page.frameNavigated', { frame: failed });
+  await f.emit('Runtime.executionContextsCleared', {});
+  f.connection.tabState(11).setupLock = true;
+  const proof = barrier();
+  let history = vault;
+  let first = true;
+  const reads = [];
+  f.api.tabs.get = async () => ({ id: 11, url: frame.url, status: 'complete' });
+  f.api.webNavigation.getAllFrames = async () => [{ frameId: 0, url: frame.url }];
+  const send = f.api.debugger.sendCommand;
+  f.api.debugger.sendCommand = async (source, method, params) => {
+    if (method === 'Page.getNavigationHistory') {
+      if (first) {
+        first = false;
+        await proof.wait();
+      }
+      return { currentIndex: 0, entries: [{ url: history }] };
+    }
+    if (method === 'Runtime.evaluate') {
+      assert.equal(params.uniqueContextId, 'realm-7');
+      if (params.objectGroup) return { result: { objectId: '1.7.1' } };
+      reads.push(params.expression);
+      return { result: { type: 'string', value: 'ordinary title' } };
+    }
+    return send(source, method, params);
+  };
+  const commit = f.emit('Page.frameNavigated', { frame });
+  await proof.entered;
+  const notice = f.announce(7, 'root', ordinary);
+  const evaluate = () =>
+    f.command('Runtime.evaluate', { expression: 'document.title', returnByValue: true });
+  const announced = () => f.reports(created, 7);
+  try {
+    await f.emit('Page.loadEventFired', { timestamp: 1 });
+    assert.match((await evaluate()).error, /refused/);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(announced(), []);
+    history = frame.url;
+    const answer = await evaluate();
+    assert.equal(answer.error, undefined);
+    assert.equal(answer.result.result.value, 'ordinary title');
+    assert.deepEqual(reads, ['document.title']);
+    assert.deepEqual(announced(), []);
+  } finally {
+    proof.release();
+    await Promise.all([commit, notice]);
+  }
+  assert.equal(announced().length, 1);
+});
+
 test('replay and subsequent payloads still suppress a notice naming a protected target', async (t) => {
   const f = await page(t);
   await f.announce(24, 'root', ordinary, vault);
