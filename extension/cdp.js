@@ -297,6 +297,10 @@ function unfragmented(url) {
   return at < 0 ? url : url.slice(0, at);
 }
 
+function signInMarker(url) {
+  return /^about:blank#slicc-sign-in-[A-Za-z0-9_-]{1,64}$/.test(url);
+}
+
 function redactedUrl(url) {
   try {
     const origin = new URL(url).origin;
@@ -1038,11 +1042,12 @@ class Connection {
     const unknown = inheritedDocument({ url });
     const hidden = unknown || shown !== url || urlProtected(guard, pending);
     const reported = shown || (urlProtected(guard, pending) ? redactedUrl(pending) : pending);
+    const marked = signInMarker(url) || (!url && signInMarker(pending));
     const out = {
       targetId: String(tab.id),
       type: 'page',
       title: hidden ? (reported === url ? '' : reported) : (tab.title ?? ''),
-      url: unknown && !urlProtected(guard, pending) ? 'about:blank' : reported,
+      url: unknown && !marked && !urlProtected(guard, pending) ? 'about:blank' : reported,
       attached: this.sessionsOf(tab.id).length > 0,
       canAccessOpener: false,
     };
