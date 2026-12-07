@@ -413,11 +413,11 @@ export function nativeRootProtected(rows) {
   );
 }
 
-function signInMarked(text) {
+function authUrlCarrier(text) {
   let current = text;
   for (let round = 0; ; round += 1) {
     const lower = current.toLowerCase();
-    if (['redirect_uri=', 'client_id=', '/auth/callback'].some((marker) => lower.includes(marker)))
+    if (['redirect_uri=', 'client_id=', '/auth/callback'].some((part) => lower.includes(part)))
       return true;
     let next;
     try {
@@ -434,5 +434,5 @@ function signInMarked(text) {
 export function heldFailure(frame) {
   const text = frame.unreachableUrl;
   if (typeof text !== 'string') return false;
-  return signInMarked(text) || (URL.canParse(text) && signInMarked(new URL(text).href));
+  return authUrlCarrier(text) || (URL.canParse(text) && authUrlCarrier(new URL(text).href));
 }

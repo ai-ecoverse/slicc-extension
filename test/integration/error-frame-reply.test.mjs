@@ -160,7 +160,7 @@ test('an ordinary unreachable cross-process iframe is an unprotected error frame
   assert.deepEqual(fixture.reads, ['error-session']);
 });
 
-test('an IMS credential origin without sign-in markers stays an unprotected error frame', async (t) => {
+test('an IMS credential origin without OAuth parameters stays an unprotected error frame', async (t) => {
   const ims = 'https://ims-na1.adobelogin.com/ims/IMS_URL_CANARY';
   const fixture = await fixtureFor(t, {
     frames: [root(), native(7, ims, true)],
@@ -204,13 +204,13 @@ const PROTECTED = [
   'http://vault.sliccy.ai/VAULT_URL_CANARY',
   'https://vault-preview.sliccy.ai/VAULT_URL_CANARY',
   'https://seven.sliccy.ai/os/SEVEN_URL_CANARY',
-  'https://refused.test/authorize?redirect_uri=MARKER_CANARY',
-  'https://refused.test/authorize?x=1#client_id=MARKER_CANARY',
-  'https://refused.test/AUTH/Callback?code=MARKER_CANARY',
+  'https://refused.test/authorize?redirect_uri=AUTH_CANARY',
+  'https://refused.test/authorize?x=1#client_id=AUTH_CANARY',
+  'https://refused.test/AUTH/Callback?code=AUTH_CANARY',
   'https://refused.test/start%2Fauth%2Fcallback',
-  `https://refused.test/p?next=${encoded('https://x.test/?redirect_uri=MARKER_CANARY', 3)}`,
-  'https://ims-na1.adobelogin.com/ims/authorize?client_id=MARKER_CANARY',
-  'https://ims-na1.adobelogin.com/ims/authorize#redirect_uri=MARKER_CANARY',
+  `https://refused.test/p?next=${encoded('https://x.test/?redirect_uri=AUTH_CANARY', 3)}`,
+  'https://ims-na1.adobelogin.com/ims/authorize?client_id=AUTH_CANARY',
+  'https://ims-na1.adobelogin.com/ims/authorize#redirect_uri=AUTH_CANARY',
   'https://ims-na1.adobelogin.com/auth/callback',
   `https://refused.test/p?q=${encoded('%41', 9)}`,
   'https://refused.test/p?q=100%',
@@ -230,7 +230,7 @@ const UNPROTECTED = [
   ERROR,
 ];
 
-test('a protected, sign-in-marked or shared-helper-refused failed URL marks its own error frame protected', async (t) => {
+test('a protected, OAuth-carrying or shared-helper-refused failed URL marks its own error frame protected', async (t) => {
   for (const url of PROTECTED) {
     const pairs = [
       [ORDINARY_FAILED, url],
