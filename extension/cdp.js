@@ -121,6 +121,7 @@ import { Wake } from './wake.js';
 
 const prefix = initScriptPrefix(protectedRules);
 const ERROR_PAGE = 'chrome-error://chromewebdata/';
+const logReadLimit = 2;
 
 const BACKEND = { urlPattern: '*', resourceType: 'Document', requestStage: 'Request' };
 const FETCH_ANSWERS = new Set([
@@ -3636,17 +3637,20 @@ class Connection {
   }
 
   async framesOrdinary(tabId, tab, missing) {
-    if (tab.logs.read) return false;
+    if (tab.logs.read || tab.logs.reads >= logReadLimit) return false;
     const revision = tab.originRevision;
     const targets = tab.logs.frames;
+    tab.logs.reads++;
     tab.logs.read = this.send(tabId, 'Page.getFrameTree', {}).finally(() => {
-      tab.logs.read = undefined;
+      tab.logs.reads--;
     });
     let tree;
     try {
       tree = await this.contentTree(tabId, tab.logs.read);
     } catch {
       return false;
+    } finally {
+      tab.logs.read = undefined;
     }
     if (
       tree.sealed ||
