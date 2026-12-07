@@ -74,6 +74,55 @@ test('sealed page tree reads project both replies without releasing root resourc
   }
 });
 
+test('a live sealed root projects frame and resource trees before the commit notification arrives', async (t) => {
+  const f = await backend();
+  t.after(f.close);
+  const tab = f.connection.tabState(11);
+  const previous = tab.documents.frames.get('root').loaderId;
+  f.api.tabs.get = async () => ({ id: 11, url: failed, status: 'complete' });
+  f.api.debugger.sendCommand = async (_, method) => ({
+    frameTree: {
+      frame: { ...root },
+      ...(method === 'Page.getResourceTree' ? { resources: [{ url: failed, type: 'Image' }] } : {}),
+    },
+    private: 'root document fields',
+  });
+  for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
+    const reply = await f.command(method);
+    assert.equal(reply.error, undefined);
+    assert.deepEqual(reply.result, {
+      frameTree: { frame: safe, ...(method === 'Page.getResourceTree' ? { resources: [] } : {}) },
+    });
+    assert.match((await f.command(method, { depth: 1 })).error, /refused/);
+  }
+  assert.equal(tab.documents.frames.get('root').loaderId, previous);
+  assert.match(
+    (await f.command('Runtime.evaluate', { expression: 'document.title' })).error,
+    /refused/
+  );
+});
+
+test('an ordinary resource-tree read that crosses a live seal refuses the queued result without a commit notification', async (t) => {
+  const f = await backend();
+  t.after(f.close);
+  const send = f.api.debugger.sendCommand;
+  let sealed = false;
+  f.api.debugger.sendCommand = async (source, method, params) => {
+    if (method === 'Page.getResourceTree') {
+      const before = await send(source, 'Page.getFrameTree', {});
+      sealed = true;
+      f.api.tabs.get = async () => ({ id: 11, url: failed, status: 'complete' });
+      return { frameTree: { ...before.frameTree, resources: [resource] } };
+    }
+    if (sealed && method === 'Page.getFrameTree') return { frameTree: { frame: { ...root } } };
+    return send(source, method, params);
+  };
+  const reply = await f.command('Page.getResourceTree');
+  assert.equal(sealed, true);
+  assert.match(reply.error, /slicc: refused:/);
+  assert.equal(reply.result, undefined);
+});
+
 for (const moved of ['loader', 'session', 'unplaced', 'child', 'protected'])
   test(
     'sealed resource tree refuses a stale or unverified ' + moved + ' before publication',
