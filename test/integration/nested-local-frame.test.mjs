@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 
 const ORDINARY = 'https://ordinary.test/';
@@ -9,17 +8,6 @@ const GRAND = 'https://ordinary.test/grand';
 const SIBLING = 'https://ordinary.test/sibling';
 const VAULT = 'https://vault.sliccy.ai/mid';
 const SRCDOC = 'about:srcdoc';
-
-const bundled = await build({
-  entryPoints: ['six/extension/cdp-shield.ts'],
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'node',
-});
-const { TabShield, Bounded } = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
-);
 
 function bus() {
   const listeners = new Set();
@@ -191,7 +179,7 @@ async function open(
   let prepareChild = () => {};
   let close = () => {};
   let session;
-  if (transport === 'seven') {
+  {
     const connection = listen(
       {
         name: 'slicc-fetch',
@@ -258,25 +246,6 @@ async function open(
       tab.pendingFrames.add(frameId);
     };
     close = () => connection.close();
-  } else {
-    const failedDocuments = new Bounded(200);
-    const shield = new TabShield(send, () => {}, failedDocuments, readTab, readFrames);
-    await shield.install();
-    command = async (method, params = {}) => {
-      try {
-        return { result: await shield.command(method, params, send) };
-      } catch (error) {
-        return { error: String(error.message ?? error) };
-      }
-    };
-    emit = async (method, params) => {
-      const delivered = await shield.onEvent(method, params);
-      for (const message of delivered ?? []) {
-        const params = shield.eventParams(message.method, message.params);
-        if (params) published.push({ ...message, params });
-      }
-    };
-    close = () => {};
   }
   await command('Page.enable');
   await command('Runtime.enable');
@@ -358,7 +327,7 @@ async function checkFetchVisibility(fixture, stage, failedUrl) {
   }
 }
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: a pre-existing event subscription cannot publish sealed content and recovers on navigation`, async (t) => {
     let live = ORDINARY;
     const f = await open(transport, rootOnly(), undefined, () => live);
@@ -471,56 +440,6 @@ for (const transport of ['seven', 'six-bridge']) {
       await checkFetchVisibility(f, 'after-reload', failedUrl);
     }
   });
-
-  if (transport === 'six-bridge')
-    test('Six rebinds a reused numeric ID on a cross-process commit without a contexts-cleared event', async (t) => {
-      const f = await open(transport, rootOnly());
-      t.after(f.close);
-      await errorCommit(f, VAULT, 'sealed');
-      await f.emit('Runtime.executionContextCreated', {
-        context: {
-          id: 5,
-          uniqueId: 'old-extension',
-          origin: 'chrome-extension://fixture',
-          name: 'foreign',
-          auxData: { isDefault: false, frameId: 'root' },
-        },
-      });
-      const root = rootOnly();
-      f.setTree(root);
-      await f.emit('Page.frameNavigated', { frame: root.frame });
-      await f.emit('Runtime.executionContextCreated', {
-        context: {
-          id: 5,
-          uniqueId: 'root-context',
-          origin: 'https://ordinary.test',
-          name: '',
-          auxData: { isDefault: true, frameId: 'root' },
-        },
-      });
-      assert.ok(
-        f.hit('Runtime.executionContextCreated', (p) => p.context?.uniqueId === 'root-context')
-      );
-      await f.emit('Runtime.executionContextDestroyed', {
-        executionContextId: 5,
-        executionContextUniqueId: 'old-extension',
-      });
-      assert.equal(
-        f.hit(
-          'Runtime.executionContextDestroyed',
-          (p) => p.executionContextUniqueId === 'old-extension'
-        ),
-        false
-      );
-      const input = { expression: '6 * 7', contextId: 5, returnByValue: true };
-      assert.equal((await f.command('Runtime.evaluate', input)).result?.result?.value, 42);
-      const hidden = await f.command('Runtime.evaluate', {
-        expression: '1',
-        uniqueContextId: 'old-extension',
-      });
-      assert.match(hidden.error ?? '', /extension/);
-      assert.match((await f.command('Profiler.enable')).error ?? '', /extension/);
-    });
 
   test(`${transport}: failed-read dialogs and requests disclose only metadata, including after recovery`, async (t) => {
     const f = await open(transport, rootOnly(), () => {
@@ -656,12 +575,8 @@ async function showMid(fixture) {
   );
 }
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: inventory protects a vault document, not its ordinary descendant`, async (t) => {
-    if (transport === 'six-bridge') {
-      await assert.rejects(() => open(transport, nested()), /slicc: refused:/);
-      return;
-    }
     const f = await open(transport, nested());
     t.after(f.close);
     for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
@@ -1080,12 +995,10 @@ for (const transport of ['seven', 'six-bridge']) {
       received('child-doc', 'child', CHILD, 'Document')
     );
     await fixture.emit('Network.responseReceivedExtraInfo', extra('child-doc'));
-    if (transport === 'seven') {
-      assert.equal(
-        fixture.hit('Network.responseReceived', (params) => params.requestId === 'child-doc'),
-        false
-      );
-    }
+    assert.equal(
+      fixture.hit('Network.responseReceived', (params) => params.requestId === 'child-doc'),
+      false
+    );
     await fixture.emit('Page.frameNavigated', { frame: frame('child', CHILD, 'root') });
     assert.equal(
       fixture.hit('Network.responseReceived', (params) => params.requestId === 'child-doc'),
@@ -1108,26 +1021,7 @@ for (const transport of ['seven', 'six-bridge']) {
   });
 }
 
-test('six-bridge: an isolated extension world stays hidden and the tab stays open', async (t) => {
-  const fixture = await open('six-bridge', rootOnly());
-  t.after(fixture.close);
-  await fixture.emit('Runtime.executionContextCreated', {
-    context: {
-      id: 21,
-      origin: 'chrome-extension://abcdefghijklmnop',
-      name: 'ext',
-      auxData: { isDefault: false, frameId: 'root' },
-    },
-  });
-  assert.equal(
-    fixture.hit('Runtime.executionContextCreated', (params) => params.context?.id === 21),
-    false
-  );
-  const enabled = await fixture.command('Page.enable');
-  assert.equal(enabled.error, undefined);
-});
-
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: an ordinary child's attach still reaches the client`, async (t) => {
     const fixture = await open(transport, rootOnly());
     t.after(fixture.close);
@@ -1286,31 +1180,3 @@ for (const transport of ['seven', 'six-bridge']) {
     );
   });
 }
-
-test('six-bridge: an ordinary iframe present at attach stays live after an opaque child', async (t) => {
-  const fixture = await open('six-bridge', ordinaryNest());
-  t.after(fixture.close);
-  await fixture.command('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
-  fixture.continued.length = 0;
-  await fixture.emit('Fetch.requestPaused', paused('child-fetch', 'child', CHILD));
-  assert.equal(
-    fixture.hit('Fetch.requestPaused', (params) => params.requestId === 'child-fetch'),
-    true
-  );
-  await fixture.emit('Runtime.executionContextCreated', context(9, 'blank', 'null'));
-  fixture.continued.length = 0;
-  await fixture.emit('Fetch.requestPaused', paused('child-fetch-2', 'child', `${CHILD}/2`));
-  assert.equal(
-    fixture.hit('Fetch.requestPaused', (params) => params.requestId === 'child-fetch-2'),
-    true
-  );
-  assert.equal(
-    fixture.continued.some((item) => item.requestId === 'child-fetch-2'),
-    false
-  );
-  await fixture.emit('Network.responseReceived', received('child-net', 'child', CHILD, 'Script'));
-  assert.equal(
-    fixture.hit('Network.responseReceived', (params) => params.requestId === 'child-net'),
-    true
-  );
-});

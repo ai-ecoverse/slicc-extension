@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import table from '@ai-ecoverse/slicc-browsers/protected.json' with { type: 'json' };
-import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
@@ -10,23 +9,6 @@ const REFUSED = protectedRules.refusal;
 const VAULT = 'https://vault.sliccy.ai';
 const BLANK = 'about:blank';
 const ORDINARY = 'https://ordinary.test';
-const bundled = await build({
-  stdin: {
-    contents:
-      "export { TabShield, Bounded } from './six/extension/cdp-shield.ts';\n" +
-      "export { isProtectedTab } from './six/extension/protected-origins.ts';\n",
-    resolveDir: process.cwd(),
-    loader: 'ts',
-  },
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'node',
-});
-const { TabShield, Bounded, isProtectedTab } = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
-);
-
 function bus() {
   const listeners = new Set();
   return {
@@ -95,7 +77,6 @@ function outcome(method, reply) {
 
 async function open(transport, { url = BLANK, child, opener, reported, worldFails, history } = {}) {
   const published = [];
-  let blocked = false;
   const events = bus();
   const tabs = new Map([[1, { id: 1, url, status: 'complete', windowId: 1 }]]);
   if (opener) {
@@ -127,7 +108,7 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
     if (method === 'Runtime.evaluate') return { result: { type: 'string', value: 'null' } };
     return {};
   };
-  if (transport === 'seven') {
+  {
     const connection = listen(
       {
         name: 'slicc-fetch',
@@ -217,58 +198,9 @@ async function open(transport, { url = BLANK, child, opener, reported, worldFail
       close: () => connection.close(),
     };
   }
-  if (isProtectedTab(tabs.get(1))) {
-    return { refused: REFUSED };
-  }
-  const shield = new TabShield(
-    send,
-    () => {
-      blocked = true;
-    },
-    new Bounded(200),
-    readTab,
-    readFrames
-  );
-  try {
-    await shield.install();
-  } catch (error) {
-    return { refused: error.message };
-  }
-  const command = async (method, params = {}) => {
-    try {
-      return { result: await shield.command(method, params, send) };
-    } catch (error) {
-      return { error: String(error.message ?? error) };
-    }
-  };
-  const emit = async (method, params) => {
-    const delivered = await shield.onEvent(method, params);
-    for (const message of delivered ?? []) {
-      const params = shield.eventParams(message.method, message.params ?? {});
-      if (params) published.push({ ...message, params });
-    }
-  };
-  await command('Page.enable');
-  await command('Runtime.enable');
-  await emit('Page.frameNavigated', {
-    frame: {
-      ...frame('root', url),
-      ...(reported === undefined ? {} : { securityOrigin: reported }),
-    },
-  });
-  if (child) await emit('Page.frameNavigated', { frame: frame('child', child, 'root', ORDINARY) });
-  return {
-    tab: tabs.get(1),
-    command,
-    emit,
-    published,
-    replayed: () => shield.visibleContexts(),
-    cut: () => blocked,
-    close: () => {},
-  };
 }
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: ordinary load events survive concurrent stock subscription setup`, async (t) => {
     const entered = Promise.withResolvers(),
       ready = Promise.withResolvers();
@@ -319,7 +251,7 @@ for (const transport of ['seven', 'six-bridge']) {
   });
 }
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: a history-only lock projects dialogs and refuses main-world or immediate preloads`, async (t) => {
     let history = ORDINARY;
     const f = await open(transport, { url: ORDINARY, history: () => history });
@@ -413,7 +345,7 @@ test('every target and frame row classifies its own facts, including extra origi
     assert.equal(match.frameClass(row).protected, row.protected, JSON.stringify(row));
 });
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: the reported origin survives a failed world read; a protected child default context still overrides an ordinary frame`, async () => {
     for (const [url, reported, refused] of [
       [BLANK, VAULT, true],

@@ -100,6 +100,44 @@ const OUTRIGHT = new Map([
 export const COOKIES = engine.refusal('cookie.protectedWrite');
 export const UNSEEN = engine.refusal('request.unseen');
 
+const BROWSER_DOMAINS = ['Browser.', 'Target.', 'Tethering.', 'Tracing.'];
+
+const PAGE_SESSION = new Set([
+  'Browser.getVersion',
+  'Target.activateTarget',
+  'Target.attachToTarget',
+  'Target.closeTarget',
+  'Target.createTarget',
+  'Target.detachFromTarget',
+  'Target.getTargetInfo',
+  'Target.getTargets',
+  'Target.setAutoAttach',
+  'Target.setDiscoverTargets',
+]);
+
+const CONTEXT_WIDE = new Set([
+  'BackgroundService.clearEvents',
+  'Emulation.addScreen',
+  'Emulation.getScreenInfos',
+  'Emulation.removeScreen',
+  'Emulation.setPrimaryScreen',
+  'Emulation.updateScreen',
+  'Network.clearBrowserCache',
+  'Network.deleteDeviceBoundSession',
+  'Network.enableDeviceBoundSessions',
+  'Page.setDownloadBehavior',
+  'ServiceWorker.stopAllWorkers',
+  'Storage.getPrivateVerificationTokens',
+  'Storage.getTrustTokens',
+]);
+
+function pageRefused(method) {
+  return (
+    CONTEXT_WIDE.has(method) ||
+    (!PAGE_SESSION.has(method) && BROWSER_DOMAINS.some((domain) => method.startsWith(domain)))
+  );
+}
+
 export function refusedOutright(method, params, sessionId) {
   const reason = OUTRIGHT.get(method);
   if (reason && !(method === 'Target.setAutoAttach' && typeof sessionId === 'string'))
@@ -112,6 +150,9 @@ export function refusedOutright(method, params, sessionId) {
   }
   if (method.startsWith('Fetch.') && typeof sessionId !== 'string') {
     return "slicc: refused: Fetch on the browser itself would intercept seven's requests; use a page session";
+  }
+  if (typeof sessionId === 'string' && pageRefused(method)) {
+    return `slicc: refused: ${method} is not supported on a page session`;
   }
   return undefined;
 }

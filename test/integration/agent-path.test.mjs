@@ -10,10 +10,9 @@ before(async () => {
 });
 after(() => chrome?.close());
 
-const transports = ['seven', 'six-bridge'];
+const transports = ['seven'];
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const DISCOVERY = [
   'Target.targetCreated',
@@ -80,7 +79,7 @@ for (const transport of transports) {
     assert.equal(run.close.result?.success, true, brief(run.close));
   });
 
-  test(`${transport}: target discovery ${transport === 'seven' ? 'reports created, changed and destroyed tabs' : 'is refused and no discovery event ever reaches the client'}`, async (t) => {
+  test(`${transport}: target discovery reports created, changed and destroyed tabs`, async (t) => {
     const page = await client(t, transport);
     const n = `discover${++serial}${Date.now()}`;
     const run = await page.evaluate(async (n) => {
@@ -109,15 +108,10 @@ for (const transport of transports) {
     }, n);
     t.diagnostic(JSON.stringify(run.events.map((e) => e.method)));
     const discovery = run.events.filter((e) => DISCOVERY.includes(e.method));
-    if (transport === 'seven') {
-      assert.ok(!run.discover.error, JSON.stringify(run.discover));
-      const mine = discovery.filter((e) => e.id === run.targetId).map((e) => e.method);
-      for (const method of DISCOVERY.slice(0, 3)) {
-        assert.ok(mine.includes(method), `${method} reaches the client: ${mine}`);
-      }
-      return;
+    assert.ok(!run.discover.error, JSON.stringify(run.discover));
+    const mine = discovery.filter((e) => e.id === run.targetId).map((e) => e.method);
+    for (const method of DISCOVERY.slice(0, 3)) {
+      assert.ok(mine.includes(method), `${method} reaches the client: ${mine}`);
     }
-    assert.match(run.discover.error ?? '', /^slicc: refused: /, JSON.stringify(run.discover));
-    assert.deepEqual(discovery, [], 'no discovery event reaches a six-bridge client');
   });
 }

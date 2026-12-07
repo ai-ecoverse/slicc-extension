@@ -14,7 +14,6 @@ after(() => chrome?.close());
 
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 
 function find(node, test) {
@@ -109,10 +108,9 @@ for (const [transport, opaque] of Object.keys(entry).flatMap((name) => [
     const page = await chrome.visit(t, entry[transport]);
     await page.evaluate(install, transport, extId);
     const tag = `${transport}-${Date.now()}`;
-    const late = transport === 'six-bridge';
-    const url = `https://ordinary.test/shared-frame?n=${tag}&delay=${late ? 3000 : 0}${opaque ? '&opaque' : ''}`;
+    const url = `https://ordinary.test/shared-frame?n=${tag}&delay=0${opaque ? '&opaque' : ''}`;
     await chrome.cdp.send('Target.createTarget', { url });
-    const early = late ? undefined : await observe(url, tag);
+    const early = await observe(url, tag);
     const opened = await page.evaluate(async (url) => {
       const targetId = await h.until(async () => {
         const { targetInfos } = await h.cdp.send('Target.getTargets');

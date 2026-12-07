@@ -4,9 +4,6 @@ coverage/
 artifacts/
 test/unit/
 extension/_metadata/
-extension/six-sw.js
-extension/sidepanel.js
-extension/secrets.js
 extension/seven.js
 extension/seven-gate.js
 extension/seven-gate-main.js

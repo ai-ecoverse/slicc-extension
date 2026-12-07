@@ -35,15 +35,12 @@ export function sevenOf(catalog) {
   return { domain: site[1], originHostPattern, excludedLabels, excludedLabelPrefixes };
 }
 
-export function excludesOf(seven, sixHosts) {
+export function excludesOf(seven) {
   const { domain, excludedLabels, excludedLabelPrefixes } = seven;
   return {
     exclude_matches: [
       `https://${domain}/*`,
-      ...excludedLabels
-        .map((label) => `${label}.${domain}`)
-        .filter((host) => !sixHosts.includes(host))
-        .map((host) => `https://${host}/*`),
+      ...excludedLabels.map((label) => `https://${label}.${domain}/*`),
     ],
     exclude_globs: excludedLabelPrefixes.map((prefix) => `https://${prefix}*.${domain}/*`),
   };
@@ -93,12 +90,6 @@ export function syncRules(path, seven, ci = process.env.CI) {
   writeFileSync(path, after);
 }
 
-export function sixHostsOf(manifest) {
-  return manifest.externally_connectable.matches
-    .filter((m) => m.startsWith('https://'))
-    .map((m) => new URL(m.replace('/*', '/')).hostname);
-}
-
 function engineFactory(file) {
   const { outputFiles } = buildSync({
     stdin: {
@@ -121,7 +112,7 @@ function main() {
   const manifestPath = join(ext, 'manifest.json');
   const before = readFileSync(manifestPath, 'utf8');
   const manifest = JSON.parse(before);
-  const excludes = excludesOf(seven, sixHostsOf(manifest));
+  const excludes = excludesOf(seven);
   let text = before;
   for (const [key, list] of Object.entries(excludes)) {
     const pattern = new RegExp(`"${key}": \\[[^\\]]*\\]`, 'g');

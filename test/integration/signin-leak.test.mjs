@@ -11,10 +11,9 @@ before(async () => {
 });
 after(() => chrome?.close());
 
-const transports = ['seven', 'six-bridge'];
+const transports = ['seven'];
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const origins = {
   seven: 'https://seven.sliccy.ai',

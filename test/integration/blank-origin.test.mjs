@@ -10,10 +10,9 @@ before(async () => {
 });
 after(() => chrome?.close());
 
-const transports = ['seven', 'six-bridge'];
+const transports = ['seven'];
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const extension = `chrome-extension://${extId}`;
 const refused = 'slicc: refused: this page or frame is protected and cannot be read or controlled.';
@@ -251,7 +250,7 @@ for (const transport of transports) {
       return { targetInfos };
     });
     assert.deepEqual(control, { name: 'slicc-opaque-control', origin: 'null', detached: false });
-    const url = `${extension}/secrets.html`;
+    const url = `${extension}/manifest.json`;
     const { targetId: raw } = await chrome.cdp.send('Target.createTarget', {
       url,
       newWindow: true,

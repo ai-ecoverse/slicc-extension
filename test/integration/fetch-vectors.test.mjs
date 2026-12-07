@@ -16,7 +16,7 @@ const destinations = {
   seven: 'https://seven.sliccy.ai',
   vault: 'https://vault.sliccy.ai',
 };
-const challenged = { seven: destinations.control, 'six-bridge': 'https://challenged.test' };
+const challenged = { seven: destinations.control };
 const twoPixels =
   'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR4nGNgYAAAAAMAAbitOmMAAAAASUVORK5CYII=';
 
@@ -32,11 +32,10 @@ const probes = {
 };
 
 const extId = 'akjjllgokmbgpbdbmafpiefnhidlmbgf';
-const leader = 'https://www.sliccy.ai/?slicc=leader';
-const transports = ['seven', 'six-bridge'];
+const transports = ['seven'];
 
 async function client(t, transport) {
-  const page = await chrome.visit(t, transport === 'six-bridge' ? leader : slicc);
+  const page = await chrome.visit(t, slicc);
   await page.evaluate(install, transport, extId);
   return page;
 }

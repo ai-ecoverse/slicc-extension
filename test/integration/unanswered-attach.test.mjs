@@ -9,7 +9,7 @@ const PROTECTED =
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function openTab(page, url) {
-  const ext = await openExtensionPage(page, 'secrets.html');
+  const ext = await openExtensionPage(page, 'manifest.json');
   try {
     return String(
       await ext.evaluate(
@@ -157,7 +157,7 @@ test('an ordinary tab with a protected child frame and an open dialog is refused
   const ids = [];
   for (const url of [framed, plain]) ids.push(await openTab(page, url));
   t.after(async () => {
-    const ext = await openExtensionPage(page, 'secrets.html').catch(() => null);
+    const ext = await openExtensionPage(page, 'manifest.json').catch(() => null);
     for (const id of ids) await ext?.evaluate(`chrome.tabs.remove(${id}).catch(() => {})`);
     await ext?.close();
   });

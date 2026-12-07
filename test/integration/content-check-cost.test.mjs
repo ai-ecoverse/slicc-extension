@@ -1,29 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
-import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { launch } from './chrome.mjs';
 import { install } from './client.mjs';
-import { seven, six } from './content-check-baseline.mjs';
+import { seven } from './content-check-baseline.mjs';
 import { extId } from './extension-page.mjs';
 
 async function prepare(paths) {
-  for (const [file, baseline, args] of [
-    ['cdp.js', seven, 'tabId, method, params'],
-    ['six-sw.js', six, 'method, params'],
-  ]) {
-    let method = baseline.replace('checkContent(', 'beforeContent(');
-    if (file === 'six-sw.js') {
-      method = method
-        .replace('private async', 'async')
-        .replace(
-          'this.readErrorFrames()',
-          `this.readFrames().then((frames) => !Array.isArray(frames) || frames.length === 0 || frames.some((frame) => frame.errorOccurred === true && urlProtected(frame.url)))`
-        );
-      const compiled = stripTypeScriptTypes(`class Baseline {\n${method}\n}`);
-      method = compiled.slice(compiled.indexOf('{') + 1, compiled.lastIndexOf('}'));
-    }
+  for (const [file, baseline, args] of [['cdp.js', seven, 'tabId, method, params']]) {
+    const method = baseline.replace('checkContent(', 'beforeContent(');
     const path = join(paths[0], file);
     const source = await readFile(path, 'utf8');
     const site = '  async checkContent(';
@@ -132,12 +118,8 @@ test('content check cost before and after on an ordinary tab', { timeout: 180000
       assert.equal(answer.exceptionDetails, undefined);
       return answer.result.value;
     };
-    for (const transport of ['seven', 'six-bridge']) {
-      const page =
-        transport === 'seven'
-          ? first
-          : await chrome.visit(t, 'https://www.sliccy.ai/?slicc=leader');
-      if (transport !== 'seven') await page.evaluate(install, transport, extId);
+    for (const transport of ['seven']) {
+      const page = first;
       const client = await page.evaluate(async () => {
         const client = await h.open('https://ordinary.test/marker');
         await h.cdp.send('Page.bringToFront', {}, client.sessionId);

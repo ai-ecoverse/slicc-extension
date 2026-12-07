@@ -11,7 +11,6 @@ const origin = 'https://vault.sliccy.ai';
 const errorPage = 'chrome-error://chromewebdata/';
 const entries = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const unsettled = 'slicc: refused: navigation not settled, retry';
 const FRAME_EVENTS = [
@@ -52,43 +51,10 @@ async function prepareExtension(paths) {
     ${site}`
       )
   );
-  const sixPath = join(paths[0], 'six-sw.js');
-  let six = await readFile(sixPath, 'utf8');
-  const eventSite = 'chrome.debugger.onEvent.addListener(wrapped);';
-  const updatedSite = 'chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {';
-  const updatedEnd = `    releaseDebuggerAttachment(detachedTabId, "bridge").catch(() => {
-    });
-  }
-});`;
-  assert.ok(six.includes(eventSite) && six.includes(updatedSite) && six.includes(updatedEnd));
-  assert.equal(six.split(updatedSite).length, 2, 'the onUpdated anchor occurs exactly once');
-  six = six.replace(
-    '  async checkContent(method, params = {}) {',
-    `  async checkContent(method, params = {}) {
-    if (params.__sealProbe) globalThis.__sealProbeActive = globalThis.__sealFlakeFrames ?? globalThis.__sealFlakeTree;`
-  );
-  six = six.replace(
-    eventSite,
-    `const sealWrapped = (...args) => {
-      if (globalThis.__sealLagTab === args[0]?.tabId) setTimeout(() => wrapped(...args), globalThis.__sealLagMs ?? 2000);
-      else wrapped(...args);
-    };
-    chrome.debugger.onEvent.addListener(sealWrapped);`
-  );
-  six = six.replace(
-    'chrome.debugger.onEvent.removeListener(wrapped)',
-    'chrome.debugger.onEvent.removeListener(sealWrapped)'
-  );
-  six = six.replace(updatedSite, `${updatedSite} const sealUpdate = () => {`);
-  six = six.replace(
-    updatedEnd,
-    `    releaseDebuggerAttachment(detachedTabId, "bridge").catch(() => {
-    });
-  }
-}; if (globalThis.__sealLagTab === tabId) setTimeout(sealUpdate, globalThis.__sealLagMs ?? 2000); else sealUpdate(); });`
-  );
+  const panelPath = join(paths[0], 'panel.js');
+  const panel = await readFile(panelPath, 'utf8');
   await writeFile(
-    sixPath,
+    panelPath,
     `for (const name of ${JSON.stringify(FRAME_EVENTS)}) {
   const event = chrome.webNavigation[name];
   const add = event.addListener.bind(event);
@@ -104,7 +70,7 @@ async function prepareExtension(paths) {
   };
   event.removeListener = (fn) => remove(lagged.get(fn) ?? fn);
 }
-${six}`
+${panel}`
   );
   const backgroundPath = join(paths[0], 'background.js');
   const background = await readFile(backgroundPath, 'utf8');
@@ -707,9 +673,8 @@ test('error page admission', { timeout: 300000 }, async (t) => {
     const first = await chrome.visit(t, entries.seven);
     await first.evaluate(install, 'seven', extId);
     sw = await worker(chrome);
-    for (const transport of ['seven', 'six-bridge']) {
-      const page = transport === 'seven' ? first : await chrome.visit(t, entries[transport]);
-      if (transport !== 'seven') await page.evaluate(install, transport, extId);
+    for (const transport of ['seven']) {
+      const page = first;
       for (const variant of [
         'control',
         'hop',

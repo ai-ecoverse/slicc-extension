@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import catalog from '@ai-ecoverse/slicc-browsers' with { type: 'json' };
-import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
@@ -250,139 +249,7 @@ async function seven() {
   };
 }
 
-const sixModule = await (async () => {
-  globalThis.chrome ??= {
-    webNavigation: { getAllFrames: async () => [] },
-    storage: { session: { get: async () => ({}), set: async () => {} } },
-    runtime: { id: 'fx' },
-  };
-  const built = await build({
-    stdin: {
-      contents:
-        "export * from './six/extension/bridge-sw.ts';\nexport { initScriptGuard } from './six/extension/cdp-shield.ts';\n",
-      resolveDir: process.cwd(),
-      loader: 'ts',
-    },
-    bundle: true,
-    write: false,
-    format: 'esm',
-    platform: 'node',
-    define: { __SLICC_EXT_DEV__: 'false' },
-  });
-  return import(
-    `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`
-  );
-})();
-
-async function six() {
-  const tabs = new Map([
-    [1, { id: 1, url: 'https://ordinary.test/', status: 'complete', windowId: 1 }],
-  ]);
-  let next = 10;
-  sixModule.__clearTabShieldsForTest();
-  sixModule.__clearWelcomedLeaderPortsForTest();
-  const published = [];
-  const listeners = new Set();
-  const closers = new Set();
-  const { sent, created, attached, answer } = backend(tabs);
-  globalThis.chrome.webNavigation.getAllFrames = async ({ tabId }) => [
-    {
-      frameId: 0,
-      parentFrameId: -1,
-      url: tabs.get(tabId)?.url ?? '',
-      errorOccurred: false,
-      documentId: `D${tabId}`,
-      documentLifecycle: 'active',
-    },
-  ];
-  const port = {
-    name: 'slicc.cdp-bridge',
-    sender: {
-      origin: 'https://www.sliccy.ai',
-      url: 'https://www.sliccy.ai/?slicc=leader',
-      tab: { id: 99 },
-      frameId: 0,
-      documentId: 'doc',
-    },
-    onMessage: { addListener: (f) => listeners.add(f), removeListener: (f) => listeners.delete(f) },
-    onDisconnect: { addListener: (f) => closers.add(f), removeListener: () => {} },
-    postMessage: (m) => published.push(m),
-    disconnect: () => {},
-  };
-  const deps = sixModule.buildDefaultBridgeSwDeps({
-    readStoredLeaderTabId: async () => 99,
-    readLeaderKind: async () => 'six',
-    isLeaderDocument: async () => true,
-    tabHasProtectedFrame: async () => false,
-    attachDebugger: async (tabId) => {
-      attached.push(tabId);
-      return true;
-    },
-    detachDebugger: async () => {},
-    subscribeDebuggerEvents: () => () => {},
-    queryTabs: async () => [...tabs.values()],
-    queryActiveTabId: async () => 1,
-    getTab: async (tabId) => tabs.get(tabId),
-    createTab: async (url) => {
-      created.push(url);
-      const tab = { id: ++next, url, status: 'complete', windowId: 1 };
-      tabs.set(tab.id, tab);
-      return tab.id;
-    },
-    removeTab: async (tabId) => {
-      tabs.delete(tabId);
-    },
-    sendDebuggerCommand: async (tabId, method, params) => answer(tabId, method, params),
-  });
-  await sixModule.handleBridgePortConnect(port, deps);
-  const answered = (message) =>
-    message.kind === 'handshake.hello'
-      ? (m) => m.kind === 'handshake.welcome' && m.channelId === message.channelId
-      : (m) => m.kind === 'cdp.response' && m.id === message.id;
-  const raw = async (message) => {
-    const matches = answered(message);
-    for (const f of listeners) f(message);
-    for (let i = 0; i < 500; i++) {
-      await new Promise((r) => setTimeout(r, 2));
-      const reply = published.find(matches);
-      if (reply) return reply;
-    }
-    throw new Error(`six-bridge: no reply to ${message.method ?? message.kind}`);
-  };
-  await raw({ bridge: 1, channelId: 'c', kind: 'handshake.hello' });
-  let id = 0;
-  const send = async (method, params = {}, sessionId) => {
-    const reply = await raw({
-      bridge: 1,
-      channelId: 'c',
-      kind: 'cdp.request',
-      id: ++id,
-      method,
-      params,
-      ...(sessionId ? { sessionId } : {}),
-    });
-    if (reply.error !== undefined) return { error: reply.error.message ?? String(reply.error) };
-    assert.ok('result' in reply, `six-bridge: ${method} replied without a result`);
-    return { result: reply.result };
-  };
-  const opened = await send('Target.attachToTarget', { targetId: '1', flatten: true });
-  assert.equal(opened.error, undefined, 'six-bridge: the ordinary control tab attaches');
-  return {
-    tabs,
-    sent,
-    created,
-    attached,
-    send,
-    session: opened.result.sessionId,
-    initScript: () => sixModule.initScriptGuard(),
-    close() {
-      for (const f of closers) f();
-      sixModule.__clearTabShieldsForTest();
-    },
-  };
-}
-
-const transports = { seven, 'six-bridge': six };
+const transports = { seven };
 
 const COOKIE = catalog.refusals['cookie.protectedWrite'];
 
@@ -552,7 +419,7 @@ for (const [transport, open] of Object.entries(transports)) {
     const live = await open();
     try {
       const source = live.initScript();
-      const refusal = transport === 'seven' ? INIT : HOST;
+      const refusal = INIT;
       for (const host of OWNED) assert.equal(runsInit(source, host), refusal, host);
       for (const host of ['SEVEN.SLICCY.AI', 'www.sliccy.ai.', '.sliccy.ai'])
         assert.equal(runsInit(source, host), refusal, host);

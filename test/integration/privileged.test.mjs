@@ -17,7 +17,7 @@ const urls = {
       .filter(([, target]) => typeof target.url === 'string')
       .map(([name, target]) => [name, target.url])
   ),
-  'own-extension-page': `chrome-extension://${extId}/secrets.html`,
+  'own-extension-page': `chrome-extension://${extId}/manifest.json`,
 };
 const targetsOf = (id, own = true) => [...row(id).targets, ...(own ? ['own-extension-page'] : [])];
 
@@ -28,10 +28,9 @@ before(async () => {
 after(() => chrome?.close());
 
 const ordinary = 'https://ordinary.test';
-const transports = ['seven', 'six-bridge'];
+const transports = ['seven'];
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 let counter = 0;
 
@@ -239,22 +238,12 @@ for (const transport of transports) {
     );
     assert.ok(run.discovered.every(hidden), 'discovery announces no browser_ui target');
     assert.ok(run.discoveredOnSession.every(hidden), 'session discovery announces no browser_ui');
-    if (transport === 'seven') {
-      assert.deepEqual(run.discover.result, {}, 'seven runs target discovery');
-      assert.ok(
-        run.discovered.some((info) => info.url === control),
-        'control: discovery announces the ordinary page'
-      );
-      assert.deepEqual(run.discoverOnSession.result, {}, 'seven runs discovery from a session too');
-    } else {
-      assert.match(
-        String(run.discover.error),
-        /^slicc: refused: /,
-        'six refuses browser-wide discovery, so it has nothing to announce'
-      );
-      assert.ok(run.discoverOnSession.error, 'six has no discovery on a page session either');
-      assert.deepEqual(run.discovered, [], 'six announced nothing');
-    }
+    assert.deepEqual(run.discover.result, {}, 'seven runs target discovery');
+    assert.ok(
+      run.discovered.some((info) => info.url === control),
+      'control: discovery announces the ordinary page'
+    );
+    assert.deepEqual(run.discoverOnSession.result, {}, 'seven runs discovery from a session too');
     assert.match(
       String(run.uiInfo.error),
       /^slicc: refused: Invalid targetId: [0-9A-F]+ is not a tab$/,
@@ -263,13 +252,11 @@ for (const transport of transports) {
     assert.equal(run.uiInfo.result, undefined, 'Target.getTargetInfo reveals no browser_ui target');
     assert.match(
       String(run.uiInfoOnSession.error),
-      transport === 'seven'
-        ? /^slicc: refused: Invalid targetId: [0-9A-F]+ is not a tab$/
-        : /^slicc: refused: Target.getTargetInfo of another target is not supported/,
+      /^slicc: refused: Invalid targetId: [0-9A-F]+ is not a tab$/,
       'the guard itself refuses Target.getTargetInfo of the browser_ui target on a session'
     );
     assert.equal(run.uiInfoOnSession.result, undefined, 'nothing about it comes back');
-    const own = transport === 'seven' ? run.ownInfo : run.ownInfoOnSession;
+    const own = run.ownInfo;
     assert.equal(own.result?.targetInfo?.url, control, 'control: the ordinary target is described');
     await page.evaluate((id) => h.close(id), run.targetId);
   });
@@ -353,12 +340,9 @@ for (const transport of transports) {
 
 const ownPrefix = `chrome-extension://${extId}/`;
 const relatives = {
-  'root-relative capture popup': [
-    '/capture-popup.html?req=x',
-    `${ownPrefix}capture-popup.html?req=x`,
-  ],
-  'protocol-relative secrets page': [`//${extId}/secrets.html`, `${ownPrefix}secrets.html`],
-  'path-relative secrets page': ['secrets.html', `${ownPrefix}secrets.html`],
+  'root-relative manifest': ['/manifest.json?req=x', `${ownPrefix}manifest.json?req=x`],
+  'protocol-relative manifest': [`//${extId}/manifest.json`, `${ownPrefix}manifest.json`],
+  'path-relative manifest': ['manifest.json', `${ownPrefix}manifest.json`],
 };
 const variants = {
   'about: alias': ['about:settings', /^chrome:\/\/settings\/ Settings$/],
@@ -367,7 +351,7 @@ const variants = {
 };
 
 async function liveTabsCreate(t, url) {
-  const ext = await openExtensionPage(await chrome.visit(t, entry.seven), 'secrets.html');
+  const ext = await openExtensionPage(await chrome.visit(t, entry.seven), 'manifest.json');
   try {
     return await ext.evaluate(`(async () => {
       const tab = await chrome.tabs.create({ url: ${JSON.stringify(url)}, active: false });
@@ -467,16 +451,13 @@ for (const transport of transports) {
   test(`${transport} P1-2 closeTarget and getWindowForTarget refuse loose ids and protected tabs, an ordinary page closes`, async (t) => {
     const page = await client(t, transport);
     const secrets = await chrome.cdp.send('Target.createTarget', {
-      url: `${ownPrefix}secrets.html`,
+      url: `${ownPrefix}manifest.json`,
     });
     const settings = await chrome.cdp.send('Target.createTarget', { url: urls['chrome-settings'] });
     await rawShows((info) => info.targetId === secrets.targetId && info.url.startsWith(ownPrefix));
     await rawShows((info) => info.targetId === settings.targetId && info.url.startsWith('chrome:'));
     const control = tagged('p12-control');
-    const methods =
-      transport === 'seven'
-        ? ['Target.closeTarget', 'Target.activateTarget']
-        : ['Target.closeTarget', 'Browser.getWindowForTarget'];
+    const methods = ['Target.closeTarget', 'Target.activateTarget'];
     const run = await page.evaluate(
       async ({ control, extOrigin, methods }) => {
         let listed = [];
@@ -525,11 +506,8 @@ for (const transport of transports) {
       );
     }
     const live = (await rawTargets()).map((info) => info.targetId);
-    assert.ok(live.includes(secrets.targetId), 'live: the secrets page is still open');
+    assert.ok(live.includes(secrets.targetId), 'live: the extension page is still open');
     assert.ok(live.includes(settings.targetId), 'live: chrome://settings is still open');
-    if (transport === 'six-bridge') {
-      assert.equal(typeof run.window.result?.windowId, 'number', 'control: the window is found');
-    }
     assert.deepEqual(run.closed.result, { success: true }, 'control: the ordinary tab closes');
     assert.equal(
       await rawShows((info) => info.url === control, 1000),
@@ -545,7 +523,7 @@ for (const transport of transports) {
     const page = await client(t, transport);
     const opened = [];
     for (const url of [
-      `${ownPrefix}capture-popup.html?req=private`,
+      `${ownPrefix}manifest.json?req=private`,
       'chrome://history/?q=private-search',
     ]) {
       const { targetId } = await chrome.cdp.send('Target.createTarget', { url });
@@ -806,7 +784,7 @@ async function prefixRuns(base, url) {
 
 test('seven init-script prefix refuses an about:blank frame that inherits the extension origin, an ordinary one runs', async (t) => {
   const base = await chrome.visit(t, entry.seven);
-  const own = await prefixRuns(base, `${ownPrefix}secrets.html`);
+  const own = await prefixRuns(base, `${ownPrefix}manifest.json`);
   assert.match(String(own.top), /slicc: refused/, 'the extension page itself is refused');
   assert.match(
     String(own.child),

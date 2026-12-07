@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
@@ -14,23 +13,6 @@ import { backend } from './fixtures/cdp-675-extension-backend.mjs';
 const event = () => ({ addListener() {}, removeListener() {} });
 const guard = protectedOrigins(protectedRules);
 const anyProtected = (text, options) => urlProtected(guard, text, options);
-const bundled = await build({
-  entryPoints: ['six/extension/cdp-shield.ts'],
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'node',
-});
-const {
-  TabShield,
-  Bounded,
-  blobChildUrlProtected: sixChildUrl,
-  inheritsParentDocument: sixInherits,
-  urlProtected: sixUrlProtected,
-} = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
-);
-
 const uuid = '0b6f0c1e-3a43-4f6e-9d2c-5b1d7f0e2a11';
 const ordinaryPage = 'https://ordinary.test/doc';
 const ordinaryBlob = `blob:https://ordinary.test/${uuid}`;
@@ -131,83 +113,57 @@ async function fixture(transport, url) {
   };
   const readTab = async () => state.tab();
   const send = async (method) => answers(method, state);
-  if (transport === 'seven') {
-    const published = [];
-    const connection = listen(
-      {
-        name: 'slicc-fetch',
-        sender: {
-          id: 'fixture',
-          url: 'https://seven.sliccy.ai/',
-          origin: 'https://seven.sliccy.ai',
-        },
-        onDisconnect: event(),
-        postMessage(message) {
-          published.push(message);
-        },
+  const published = [];
+  const connection = listen(
+    {
+      name: 'slicc-fetch',
+      sender: {
+        id: 'fixture',
+        url: 'https://seven.sliccy.ai/',
+        origin: 'https://seven.sliccy.ai',
       },
-      'fixture',
-      {
-        tabs: { get: readTab, query: async () => [] },
-        webNavigation: { getAllFrames: async () => state.frames() },
-        debugger: {
-          onEvent: event(),
-          onDetach: event(),
-          attach: async () => {},
-          detach: async () => {},
-          sendCommand: async (_target, method) => send(method),
-        },
-      }
-    );
-    let sessionId;
-    let id = 1000;
-    return {
-      state,
-      connection,
-      async open() {
-        ({ sessionId } = await connection.attach({ targetId: '1', flatten: true }));
+      onDisconnect: event(),
+      postMessage(message) {
+        published.push(message);
       },
-      commit(frame) {
-        connection.watchFrame(1, connection.tabState(1), frame);
+    },
+    'fixture',
+    {
+      tabs: { get: readTab, query: async () => [] },
+      webNavigation: { getAllFrames: async () => state.frames() },
+      debugger: {
+        onEvent: event(),
+        onDetach: event(),
+        attach: async () => {},
+        detach: async () => {},
+        sendCommand: async (_target, method) => send(method),
       },
-      check: (method) => connection.checkContent(1, method, {}),
-      async attempt(method, params = {}) {
-        id += 1;
-        await connection.run({ id, method, params, sessionId });
-        const message = published.findLast((m) => m.id === id);
-        return message?.error === undefined
-          ? { result: message?.result }
-          : { error: String(message.error?.message ?? message.error) };
-      },
-      close() {
-        connection.closed = false;
-        connection.close();
-      },
-    };
-  }
-  const shield = new TabShield(
-    send,
-    () => {},
-    new Bounded(200),
-    readTab,
-    async () => state.frames()
+    }
   );
+  let sessionId;
+  let id = 1000;
   return {
     state,
-    shield,
-    open: () => shield.install(),
-    check: (method) => shield.checkContent(method, {}),
+    connection,
+    async open() {
+      ({ sessionId } = await connection.attach({ targetId: '1', flatten: true }));
+    },
     commit(frame) {
-      shield.onEvent('Page.frameNavigated', { frame });
+      connection.watchFrame(1, connection.tabState(1), frame);
     },
+    check: (method) => connection.checkContent(1, method, {}),
     async attempt(method, params = {}) {
-      try {
-        return { result: await shield.command(method, params, send) };
-      } catch (error) {
-        return { error: String(error.message) };
-      }
+      id += 1;
+      await connection.run({ id, method, params, sessionId });
+      const message = published.findLast((m) => m.id === id);
+      return message?.error === undefined
+        ? { result: message?.result }
+        : { error: String(message.error?.message ?? message.error) };
     },
-    close() {},
+    close() {
+      connection.closed = false;
+      connection.close();
+    },
   };
 }
 
@@ -487,30 +443,9 @@ function sevenWalk(kind) {
     });
 }
 
-function sixWalk(kind) {
-  if (kind === 'withoutOrigin') {
-    return (tree) =>
-      walkChildren(tree, {
-        urlProtected: (url) => sixChildUrl(url),
-        originProtected: undefined,
-      });
-  }
-  if (kind === 'withoutBlob') {
-    return (tree) => walkTreatingBlobOrdinary(tree, sixUrlProtected);
-  }
-  return (tree) =>
-    walkChildren(tree, {
-      urlProtected: (url) => sixChildUrl(url),
-      originProtected: sixUrlProtected,
-      refuseOther: (url) =>
-        typeof url === 'string' && url !== '' && !/^https?:/i.test(url) && !sixInherits(url),
-    });
-}
-
 async function mutateBlobWalk(transport, url, t, kind) {
   const f = await at(transport, url, t);
-  if (transport === 'seven') f.connection.blobFrameProtected = sevenWalk(kind);
-  else f.shield.blobFrameProtected = sixWalk(kind);
+  f.connection.blobFrameProtected = sevenWalk(kind);
   return f;
 }
 
@@ -678,7 +613,7 @@ const EXPECTED = {
   'ordinary blob with an opaque securityOrigin': UNSETTLED,
 };
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: an ordinary blob document answers every content command`, async (t) => {
     const f = await at(transport, ordinaryBlob, t);
     assert.deepEqual(await verdicts(f), all('answered'));
@@ -712,12 +647,7 @@ for (const transport of ['seven', 'six-bridge']) {
 
   test(`${transport}: mutation without the blob tree child check admits a same-process vault iframe`, async (t) => {
     const f = await at(transport, ordinaryBlob, t);
-    if (transport === 'seven') {
-      const connection = f.connection;
-      connection.blobFrameProtected = () => false;
-    } else {
-      f.shield.blobFrameProtected = () => false;
-    }
+    f.connection.blobFrameProtected = () => false;
     f.state.children = cloneTree(FRAMING['a same-process vault iframe'].children);
     f.state.frames = () =>
       framedFrames(ordinaryBlob, FRAMING['a same-process vault iframe'].listed);
@@ -815,26 +745,9 @@ test('seven: Debugger.enable on an ordinary page with an empty frame list stays 
   );
 });
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: the content check keeps Debugger.getScriptSource on an ordinary blob document unsettled`, async (t) => {
     const f = await at(transport, ordinaryBlob, t);
     await assert.rejects(f.check('Debugger.getScriptSource'), new RegExp(`^Error: ${UNSETTLED}$`));
   });
 }
-
-test('six-bridge: Debugger.* on an ordinary page with an empty frame list is answered as on main', async (t) => {
-  const f = await at('six-bridge', ordinaryPage, t);
-  f.state.frames = () => [];
-  assert.equal((await f.attempt('Debugger.enable', {})).error, undefined);
-  assert.equal(
-    (await f.attempt('Debugger.setBreakpointsActive', { active: true })).error,
-    undefined
-  );
-  assert.equal((await f.attempt('Debugger.getScriptSource', { scriptId: '1' })).error, UNSETTLED);
-});
-
-test('six-bridge: Debugger content reads on an ordinary blob document stay unsettled', async (t) => {
-  const f = await at('six-bridge', ordinaryBlob, t);
-  assert.equal((await f.attempt('Debugger.enable', {})).error, undefined);
-  assert.equal((await f.attempt('Debugger.getScriptSource', { scriptId: '1' })).error, UNSETTLED);
-});

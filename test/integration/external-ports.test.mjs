@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { launch } from './chrome.mjs';
-import { extId, portCall } from './extension-page.mjs';
 
 let chrome;
 before(async () => {
@@ -9,60 +9,28 @@ before(async () => {
 });
 after(() => chrome?.close());
 
-const names = [
-  'slicc-fetch',
-  'fetch-proxy.fetch',
-  'secrets.crud',
-  'mount.sign-and-forward',
-  'slicc.cdp-bridge',
-  'no-such-port',
-];
-
-function probe(page, ports) {
-  return page.evaluate(
-    async (opts) => {
-      const states = await Promise.all(
-        opts.ports.map(
-          (name) =>
-            new Promise((resolve) => {
-              const port = chrome.runtime.connect(opts.extId, { name });
-              const timer = setTimeout(() => {
-                port.disconnect();
-                resolve([name, 'open']);
-              }, 3000);
-              port.onDisconnect.addListener(() => {
-                clearTimeout(timer);
-                resolve([name, 'closed']);
-              });
-            })
-        )
-      );
-      return Object.fromEntries(states);
-    },
-    { extId, ports }
+test('the manifest lets no web page connect to the extension', async () => {
+  const manifest = JSON.parse(
+    await readFile(new URL('../../extension/manifest.json', import.meta.url), 'utf8')
   );
-}
-
-test('#42 external ports from http://localhost close at once instead of idling', async (t) => {
-  const local = new URL(chrome.url);
-  local.hostname = 'localhost';
-  const page = await chrome.visit(t, local.href);
-  assert.equal(await page.evaluate(() => typeof chrome?.runtime?.connect), 'function');
-  assert.deepEqual(
-    await probe(page, names),
-    Object.fromEntries(names.map((name) => [name, 'closed']))
-  );
+  assert.equal(manifest.externally_connectable, undefined);
 });
 
-test('#42 the leader on www.sliccy.ai keeps its pinned ports open and reconnects after a close', async (t) => {
-  const www = await chrome.visit(t, 'https://www.sliccy.ai/?slicc=leader');
-  const pinned = ['fetch-proxy.fetch', 'secrets.crud', 'mount.sign-and-forward'];
-  assert.deepEqual(await probe(www, [...pinned, 'no-such-port']), {
-    ...Object.fromEntries(pinned.map((name) => [name, 'open'])),
-    'no-such-port': 'closed',
+for (const url of [
+  'https://www.sliccy.ai/?slicc=leader',
+  'https://www.sliccy.ai/?slicc=leader&ext=akjjllgokmbgpbdbmafpiefnhidlmbgf',
+  'https://www.sliccy.ai/7/',
+  'https://www.sliccy.ai/os/',
+  'https://www.sliccy.ai/preview/x.html',
+  'localhost',
+]) {
+  test(`${url} gets no chrome.runtime.connect, so none of six's ports can answer it`, async (t) => {
+    const target = new URL(url === 'localhost' ? chrome.url : url);
+    if (url === 'localhost') target.hostname = 'localhost';
+    const page = await chrome.visit(t, target.href, { expectExtension: false });
+    assert.equal(
+      await page.evaluate(() => typeof globalThis.chrome?.runtime?.connect),
+      'undefined'
+    );
   });
-  for (const id of [1, 2]) {
-    const listed = await portCall(www, 'secrets.crud', { id, type: 'secrets.list' });
-    assert.ok(Array.isArray(listed?.entries), JSON.stringify(listed));
-  }
-});
+}

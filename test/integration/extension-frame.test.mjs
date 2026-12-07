@@ -4,10 +4,9 @@ import { launch } from './chrome.mjs';
 import { install } from './client.mjs';
 import { extId, fixtureId } from './extension-page.mjs';
 
-const transports = ['seven', 'six-bridge'];
+const transports = ['seven'];
 const entry = {
   seven: 'https://seven.sliccy.ai/',
-  'six-bridge': 'https://www.sliccy.ai/?slicc=leader',
 };
 const FRAME =
   'slicc: refused: this browser connection cannot address another extension’s frame. Choose a different frame.';

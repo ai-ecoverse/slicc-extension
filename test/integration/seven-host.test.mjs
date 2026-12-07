@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import vm from 'node:vm';
-import { build } from 'esbuild';
 import { listen, trusted } from '../../extension/cdp.js';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
@@ -12,7 +11,6 @@ import {
   initiatorLabels,
   rulesOf,
   sevenOf,
-  sixHostsOf,
 } from '../../scripts/build-seven.mjs';
 
 const id = 'akjjllgokmbgpbdbmafpiefnhidlmbgf';
@@ -166,7 +164,7 @@ const mismatched = {
 };
 
 for (const [name, gate] of Object.entries(gates)) {
-  test(`${name}: single-label seven hosts and the six host pass`, () => {
+  test(`${name}: single-label seven hosts and www pass`, () => {
     assert.deepEqual(
       seven.filter((host) => !gate(doc(`https://${host}/play`))),
       []
@@ -221,21 +219,6 @@ test('the build refuses a host pattern that is missing, invalid or not one captu
     assert.throws(() => sevenOf(broken), /unexpected seven\.originHostPattern/, String(bad));
   }
 });
-
-const bundled = await build({
-  stdin: {
-    contents: "export { isProtectedTab } from './six/extension/protected-origins.ts';\n",
-    resolveDir: process.cwd(),
-    loader: 'ts',
-  },
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'node',
-});
-const { isProtectedTab } = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
-);
 
 function events() {
   return { addListener() {}, removeListener() {} };
@@ -315,15 +298,13 @@ async function sevenAttach(url) {
   }
 }
 
-test('the lease-pilot origin is an ordinary guard origin on both transports, beside a protected seven preview', async () => {
+test('the lease-pilot origin is an ordinary guard origin, beside a protected seven preview', async () => {
   const guard = protectedOrigins(protectedRules);
   assert.deepEqual(await sevenAttach('https://ordinary.test/'), { refused: null, attached: 1 });
   for (const url of [`https://${pilot}/`, `https://${pilot}:443/play`]) {
     assert.equal(guard.url(url), false, `guard.url ${url}`);
     assert.equal(guard.target({ url, type: 'page' }), false, `guard.target ${url}`);
     assert.deepEqual(await sevenAttach(url), { refused: null, attached: 1 }, `seven ${url}`);
-    const tab = { id: 1, url, status: 'complete', windowId: 1 };
-    assert.equal(await isProtectedTab(tab, async () => tab), false, `isProtectedTab ${url}`);
   }
   const preview = 'https://main--seven.sliccy.ai/';
   assert.equal(guard.url(preview), true, 'preview: guard.url');
@@ -331,8 +312,6 @@ test('the lease-pilot origin is an ordinary guard origin on both transports, bes
     refused: 'slicc: refused: this page or frame is protected and cannot be read or controlled.',
     attached: 0,
   });
-  const tab = { id: 1, url: preview, status: 'complete', windowId: 1 };
-  assert.equal(await isProtectedTab(tab, async () => tab), true, 'preview: isProtectedTab');
 });
 
 test('the content scripts exclude the lease-pilot host', () => {
@@ -393,17 +372,16 @@ test('an empty initiator exclusion omits the key and keeps the action', () => {
 });
 
 test('the manifest excludes follow an injected catalog with the pilot label', () => {
-  const sixHosts = sixHostsOf(manifest);
-  const withPilot = excludesOf(withLabels(['echo', 'lease-pilot']), sixHosts);
+  const withPilot = excludesOf(withLabels(['echo', 'lease-pilot']));
   assert.deepEqual(withPilot.exclude_matches, [
     'https://sliccy.ai/*',
     'https://echo.sliccy.ai/*',
     `https://${pilot}/*`,
   ]);
-  const without = excludesOf(withLabels(['echo']), sixHosts);
+  const without = excludesOf(withLabels(['echo']));
   assert.equal(without.exclude_matches.includes(`https://${pilot}/*`), false);
   assert.deepEqual(
-    excludesOf(sevenOf(catalog), sixHosts).exclude_matches,
+    excludesOf(sevenOf(catalog)).exclude_matches,
     manifest.content_scripts[0].exclude_matches
   );
 });
