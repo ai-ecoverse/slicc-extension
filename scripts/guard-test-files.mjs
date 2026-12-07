@@ -2,9 +2,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { isMain } from './is-main.mjs';
 
-const source = /^(?:extension\/(?:cdp|shield|debugger|guard)\.js|six\/extension\/)/;
-const bundled =
-  /['"](?:\.\.?\/)*(?:six\/extension\/[^\s'"]+\.ts|extension\/(?:cdp|shield|debugger)\.js)['"]/;
+const source = /^extension\/(?:cdp|shield|debugger|guard)\.js/;
+const bundled = /['"](?:\.\.?\/)*extension\/(?:cdp|shield|debugger)\.js['"]/;
 const browser = new Set(['test/integration/chrome.mjs', '@ai-ecoverse/slicc-shared-web/harness']);
 const browserControls = new Set([
   'test/integration/reobserve-dom-bindings-chrome.test.mjs',

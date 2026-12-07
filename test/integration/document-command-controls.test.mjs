@@ -10,11 +10,9 @@ before(async () => {
 });
 after(() => chrome?.close());
 
-for (const transport of ['seven', 'six-bridge']) {
+for (const transport of ['seven']) {
   test(`${transport}: document writes, client Page switches and located node controls`, async (t) => {
-    const entry =
-      transport === 'seven' ? 'https://seven.sliccy.ai/' : 'https://www.sliccy.ai/?slicc=leader';
-    const page = await chrome.visit(t, entry);
+    const page = await chrome.visit(t, 'https://seven.sliccy.ai/');
     await page.evaluate(install, transport, extId);
     const n = `${transport}-${Date.now()}`;
     const out = await page.evaluate(async (n) => {

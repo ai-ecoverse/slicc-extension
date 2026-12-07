@@ -1,18 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { build } from 'esbuild';
 import { backend } from './fixtures/cdp-675-extension-backend.mjs';
-
-const { outputFiles } = await build({
-  entryPoints: ['six/extension/cdp-shield.ts'],
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'node',
-});
-const { TabShield } = await import(
-  `data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`
-);
 
 function lists(domains) {
   const cookies = domains.map((domain) => ({ name: 'example', value: 'value', domain }));
@@ -24,25 +12,16 @@ function lists(domains) {
   };
 }
 
-for (const transport of ['six', 'seven']) {
+for (const transport of ['seven']) {
   test(`${transport}: ordinary Network events retain sign-in cookies and filter all four structured lists`, async (t) => {
     const messages = [];
-    let emit;
-    if (transport === 'seven') {
-      const tab = await backend();
-      t.after(tab.close);
-      emit = async (method, params) => {
-        const before = tab.messages.length;
-        await tab.emit(method, params);
-        messages.push(...tab.messages.slice(before));
-      };
-    } else {
-      const tab = new TabShield(
-        async () => ({}),
-        () => {}
-      );
-      emit = async (method, params) => messages.push(...(await tab.onEvent(method, params)));
-    }
+    const tab = await backend();
+    t.after(tab.close);
+    const emit = async (method, params) => {
+      const before = tab.messages.length;
+      await tab.emit(method, params);
+      messages.push(...tab.messages.slice(before));
+    };
     const ordinary = ['echo.sliccy.ai', 'ims-na1.adobelogin.com'];
     const mixed = ['.sliccy.ai', ordinary[0], 'vault.sliccy.ai', ordinary[1]];
     const requestId = 'ordinary-request';

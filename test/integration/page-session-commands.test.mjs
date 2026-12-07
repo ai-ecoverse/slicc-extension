@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 
 const SESSIONLESS = 'No tab attached for sessionId: (none). Attach to a target first.';
@@ -28,7 +27,6 @@ const KEPT = new Map([
     'slicc: refused: Target.autoAttachRelated is not supported: attach to each target',
   ],
 ]);
-const DISCOVERY = 'slicc: refused: the extension bridge does not report target discovery events';
 const NATIVE = 'NATIVE-CHILD';
 const UNMAPPED = `No tab attached for sessionId: ${NATIVE}. Attach to a target first.`;
 const ordinary = [
@@ -144,11 +142,6 @@ const denied = {
     ['Browser.getWindowBounds', { windowId: 1 }],
     ['Browser.setWindowBounds', { windowId: 1, bounds: { width: 800 } }],
   ],
-  'six-bridge': [
-    ...shared,
-    ['Target.setDiscoverTargets', { discover: true }],
-    ['Target.activateTarget', { targetId: '1' }],
-  ],
 };
 
 function refusal(method, params) {
@@ -162,8 +155,6 @@ function refusal(method, params) {
 }
 
 function sessionless(transport, method, params) {
-  if (transport === 'six-bridge')
-    return method === 'Target.setDiscoverTargets' ? DISCOVERY : SESSIONLESS;
   if (KEPT.has(method)) return KEPT.get(method);
   if (
     (method === 'Browser.grantPermissions' || method === 'Browser.setPermission') &&
@@ -202,24 +193,6 @@ const frames = async ({ tabId }) => [
     documentLifecycle: 'active',
   },
 ];
-
-globalThis.chrome = {
-  webNavigation: { getAllFrames: frames },
-  storage: { session: { get: async () => ({}), set: async () => {} } },
-  runtime: { id: 'fx' },
-};
-
-const bundled = await build({
-  entryPoints: ['six/extension/bridge-sw.ts'],
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'node',
-  define: { __SLICC_EXT_DEV__: 'false' },
-});
-const six = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
-);
 
 function answer(tabId, method) {
   const tab = tabs.get(tabId);
@@ -334,122 +307,7 @@ async function seven() {
   };
 }
 
-async function sixBridge() {
-  six.__clearTabShieldsForTest();
-  six.__clearWelcomedLeaderPortsForTest();
-  const sent = [];
-  const attached = [];
-  const updated = [];
-  const published = [];
-  const listeners = new Set();
-  const closers = new Set();
-  const handlers = new Set();
-  const port = {
-    name: 'slicc.cdp-bridge',
-    sender: {
-      origin: 'https://www.sliccy.ai',
-      url: 'https://www.sliccy.ai/?slicc=leader',
-      tab: { id: 99 },
-      frameId: 0,
-      documentId: 'doc',
-    },
-    onMessage: { addListener: (f) => listeners.add(f), removeListener: (f) => listeners.delete(f) },
-    onDisconnect: { addListener: (f) => closers.add(f), removeListener: () => {} },
-    postMessage: (m) => published.push(m),
-    disconnect: () => {},
-  };
-  const deps = six.buildDefaultBridgeSwDeps({
-    readStoredLeaderTabId: async () => 99,
-    readLeaderKind: async () => 'six',
-    isLeaderDocument: async () => true,
-    tabHasProtectedFrame: async () => false,
-    attachDebugger: async (tabId) => {
-      attached.push(tabId);
-      return true;
-    },
-    detachDebugger: async () => {},
-    subscribeDebuggerEvents: (handler) => {
-      handlers.add(handler);
-      return () => handlers.delete(handler);
-    },
-    queryTabs: async () => [...tabs.values()],
-    queryActiveTabId: async () => 1,
-    getTab: async (tabId) => tabs.get(tabId),
-    getWindow: async (windowId) => ({
-      windowId,
-      tabId: 1,
-      left: 0,
-      top: 0,
-      width: 800,
-      height: 600,
-      state: 'normal',
-    }),
-    updateWindow: async (windowId, props) => {
-      updated.push({ windowId, props });
-      return { windowId, tabId: 1, left: 0, top: 0, width: 800, height: 600, state: 'normal' };
-    },
-    sendDebuggerCommand: async (tabId, method, params) => {
-      sent.push({ tabId, method, params });
-      return answer(tabId, method);
-    },
-  });
-  await six.handleBridgePortConnect(port, deps);
-  const raw = async (message) => {
-    for (const f of listeners) f(message);
-    for (let i = 0; i < 200; i++) {
-      await new Promise((r) => setTimeout(r, 2));
-      const reply = published.find((m) => m.kind === 'cdp.response' && m.id === message.id);
-      if (reply) return reply;
-    }
-    return { timeout: true };
-  };
-  await raw({ bridge: 1, channelId: 'c', kind: 'handshake.hello' });
-  await new Promise((r) => setTimeout(r, 10));
-  let id = 0;
-  const send = async (method, params, session) => {
-    const reply = await raw({
-      bridge: 1,
-      channelId: 'c',
-      kind: 'cdp.request',
-      id: ++id,
-      method,
-      params,
-      ...(session ? { sessionId: session } : {}),
-    });
-    assert.notEqual(reply.timeout, true, `${method} answered`);
-    return { error: reply.error, result: reply.result };
-  };
-  const page = await send('Target.attachToTarget', { targetId: '1', flatten: true });
-  assert.equal(page.error, undefined);
-  const nested = await send(
-    'Target.attachToTarget',
-    { targetId: '2', flatten: true },
-    page.result.sessionId
-  );
-  assert.equal(nested.error, undefined);
-  await quiet();
-  return {
-    sessions: { page: page.result.sessionId, nested: nested.result.sessionId },
-    sent,
-    attached,
-    updated,
-    send,
-    async announceChild() {
-      assert.ok(handlers.size > 0, 'the bridge listens to backend events');
-      for (const handler of handlers) handler(1, 'Target.attachedToTarget', nativeChild);
-      await quiet();
-    },
-    close() {
-      for (const f of closers) f();
-      six.__clearTabShieldsForTest();
-    },
-  };
-}
-
-const transports = [
-  ['seven', seven],
-  ['six-bridge', sixBridge],
-];
+const transports = [['seven', seven]];
 
 for (const [transport, open] of transports) {
   for (const [kind, label] of [
@@ -539,23 +397,6 @@ for (const [transport, open] of transports) {
               ),
             `${method} reaches the debugger`
           );
-        }
-        if (transport === 'six-bridge') {
-          before = live.sent.length;
-          const window = await live.send('Browser.getWindowForTarget', { targetId: '1' }, session);
-          assert.equal(window.error, undefined);
-          assert.equal(window.result.windowId, 1);
-          const bounds = await live.send('Browser.getWindowBounds', { windowId: 1 }, session);
-          assert.equal(bounds.error, undefined);
-          assert.equal(bounds.result.bounds.width, 800);
-          const set = await live.send(
-            'Browser.setWindowBounds',
-            { windowId: 1, bounds: { width: 640 } },
-            session
-          );
-          assert.equal(set.error, undefined);
-          assert.deepEqual(live.updated.at(-1), { windowId: 1, props: { width: 640 } });
-          assert.deepEqual(live.sent.slice(before), []);
         }
       } finally {
         live.close();

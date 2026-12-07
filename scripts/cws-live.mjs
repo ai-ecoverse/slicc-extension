@@ -4,29 +4,8 @@ import { createInflateRaw } from 'node:zlib';
 export const LIVE_UPDATE_XML_URL =
   'https://clients2.google.com/service/update2/crx?prodversion=146.0&acceptformat=crx3&x=id%3Dakjjllgokmbgpbdbmafpiefnhidlmbgf%26uc';
 
-export function compareVersions(a, b) {
-  const x = String(a).split('.').map(Number);
-  const y = String(b).split('.').map(Number);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d !== 0) return d;
-  }
-  return 0;
-}
-
-export function extractCrxVersion(xml) {
-  const m = xml.match(/updatecheck[^>]*\bversion=["']([^"']+)["']/i);
-  return m ? m[1] : null;
-}
-
 export function extractCodebaseUrl(xml) {
   const m = xml.match(/updatecheck[^>]*\bcodebase=["']([^"']+)["']/i);
-  return m ? m[1] : null;
-}
-
-export function extractSixTagFromVersionName(versionName) {
-  if (!versionName) return null;
-  const m = versionName.match(/\(six v(\d+(?:\.\d+)*)\)/);
   return m ? m[1] : null;
 }
 

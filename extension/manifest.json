@@ -14,23 +14,15 @@
     "webRequest",
     "webNavigation",
     "declarativeNetRequestWithHostAccess",
-    "notifications",
     "sidePanel"
   ],
   "host_permissions": ["<all_urls>"],
-  "options_ui": {
-    "page": "secrets.html",
-    "open_in_tab": true
-  },
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
   "background": {
     "service_worker": "background.js",
     "type": "module"
-  },
-  "externally_connectable": {
-    "matches": ["https://www.sliccy.ai/*", "http://localhost/*"]
   },
   "content_scripts": [
     {

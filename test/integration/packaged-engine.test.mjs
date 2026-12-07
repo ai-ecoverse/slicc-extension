@@ -11,8 +11,8 @@ const asset = (name) => readFile(new URL(`../../extension/${name}`, import.meta.
 test('the packaged worker loads the engine synchronously under MV3', async () => {
   const manifest = JSON.parse(await asset('manifest.json'));
   assert.match(manifest.content_security_policy.extension_pages, /'wasm-unsafe-eval'/);
-  assert.match(await asset(manifest.background.service_worker), /import '.\/six-sw.js'/);
-  assert.match(await asset('six-sw.js'), /from ["'].\/guard.js["']/);
+  assert.match(await asset(manifest.background.service_worker), /from '.\/cdp.js'/);
+  assert.match(await asset('shield.js'), /from '.\/guard.js'/);
   assert.deepEqual(guard.info(), engine().info());
   assert.equal(
     await asset('protected.mjs'),

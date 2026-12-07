@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { listen } from '../../extension/cdp.js';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
@@ -1206,7 +1205,7 @@ test('pending url, opener, and a later navigation stay off protected origins', a
 });
 
 async function sevenTab(page) {
-  const ext = await openExtensionPage(page, 'secrets.html');
+  const ext = await openExtensionPage(page, 'manifest.json');
   try {
     return await ext.until(
       'chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => (tab.url || "").startsWith("https://seven.sliccy.ai/")).map((tab) => String(tab.id))[0])'
@@ -2311,28 +2310,7 @@ async function sevenOrder(steps, requestId) {
   return connection.posted.filter((m) => m.method?.startsWith('Network.'));
 }
 
-async function sixOrder(steps, requestId) {
-  const { default: esbuild } = await import('esbuild');
-  const built = await esbuild.build({
-    entryPoints: [fileURLToPath(new URL('../../six/extension/cdp-shield.ts', import.meta.url))],
-    tsconfig: fileURLToPath(new URL('../../tsconfig.json', import.meta.url)),
-    bundle: true,
-    format: 'esm',
-    write: false,
-    define: { __SLICC_EXT_DEV__: 'false', __DEV__: 'false' },
-  });
-  const source = Buffer.from(built.outputFiles[0].text).toString('base64');
-  const { TabShield, redactProtected } = await import(`data:text/javascript;base64,${source}`);
-  const shield = new TabShield(
-    () => Promise.resolve({}),
-    () => {}
-  );
-  return steps
-    .flatMap((step) => shield.onEvent(...hopEvent(step, requestId)))
-    .map((event) => ({ ...event, params: redactProtected(event.params) }));
-}
-
-const orderTransports = { seven: sevenOrder, six: sixOrder };
+const orderTransports = { seven: sevenOrder };
 
 for (const [transport, run] of Object.entries(orderTransports)) {
   for (const [name, steps] of Object.entries(hopOrders)) {

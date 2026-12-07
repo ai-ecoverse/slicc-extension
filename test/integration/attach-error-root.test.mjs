@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { build } from 'esbuild';
 import { listen } from '../../extension/cdp.js';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
@@ -36,33 +35,6 @@ globalThis.chrome = {
 
 const guard = protectedOrigins(protectedRules);
 const anyProtected = (text, options) => urlProtected(guard, text, options);
-
-const bundled = await build({
-  stdin: {
-    contents:
-      "export * from './six/extension/bridge-sw.ts'; export {errorDocuments} from './extension/guard.js';",
-    resolveDir: process.cwd(),
-  },
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'node',
-  define: { __SLICC_EXT_DEV__: 'false' },
-});
-const six = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
-);
-const shieldBundle = await build({
-  entryPoints: ['six/extension/cdp-shield.ts'],
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'node',
-  define: { __SLICC_EXT_DEV__: 'false' },
-});
-const sixShield = await import(
-  `data:text/javascript;base64,${Buffer.from(shieldBundle.outputFiles[0].text).toString('base64')}`
-);
 
 function errorTree(unreachable, opts = {}) {
   const frame = {
@@ -241,179 +213,6 @@ async function sevenAttach(reads, opts = {}) {
   return out;
 }
 
-async function sixAttach(reads, opts = {}) {
-  const previous = chrome.webNavigation.getAllFrames;
-  const previousFrame = chrome.webNavigation.getFrame;
-  chrome.webNavigation.getAllFrames = async () => nativeRoot(opts);
-  chrome.webNavigation.getFrame = async ({ frameId }) =>
-    nativeRoot(opts).find((row) => row.frameId === frameId) ?? null;
-  six.__clearTabShieldsForTest();
-  six.__clearWelcomedLeaderPortsForTest();
-  let n = 0;
-  const forwarded = [];
-  const published = [];
-  const detached = [];
-  const listeners = { msg: new Set(), disc: new Set() };
-  const tree = opts.tree ?? errorTree(opts.unreachable ?? failed);
-  const port = {
-    name: 'slicc.cdp-bridge',
-    sender: {
-      origin: 'https://www.sliccy.ai',
-      url: 'https://www.sliccy.ai/?slicc=leader',
-      tab: { id: 99 },
-      frameId: 0,
-      documentId: 'doc',
-    },
-    onMessage: {
-      addListener: (f) => listeners.msg.add(f),
-      removeListener: (f) => listeners.msg.delete(f),
-    },
-    onDisconnect: {
-      addListener: (f) => listeners.disc.add(f),
-      removeListener: () => {},
-    },
-    postMessage: (m) => published.push(m),
-    disconnect: () => {},
-  };
-  const debuggerHandlers = new Set();
-  const deps = six.buildDefaultBridgeSwDeps({
-    readStoredLeaderTabId: async () => 99,
-    readLeaderKind: async () => 'six',
-    isLeaderDocument: async () => true,
-    tabHasProtectedFrame: async () => false,
-    attachDebugger: async () => true,
-    detachDebugger: async () => {
-      detached.push(1);
-    },
-    subscribeDebuggerEvents: (handler) => {
-      debuggerHandlers.add(handler);
-      return () => debuggerHandlers.delete(handler);
-    },
-    queryTabs: async () => [{ id: 1, ...reads(99) }],
-    queryActiveTabId: async () => 1,
-    getTab: async (id) => {
-      if (id !== 1) return { id, url: ordinary, status: 'complete' };
-      n += 1;
-      return { id, ...reads(n) };
-    },
-    sendDebuggerCommand: async (_tab, method, params) => {
-      forwarded.push(method);
-      if (method === 'Page.getFrameTree' || method === 'Page.getResourceTree') {
-        if (opts.treeError) throw new Error(opts.treeError);
-        const answer = typeof tree === 'function' ? tree(forwarded) : tree;
-        if (opts.raceNavigated && method === 'Page.getFrameTree') {
-          const trees = forwarded.filter((m) => m === 'Page.getFrameTree').length;
-          if (trees === 2) {
-            const d2 = errorTree(failed, { loaderId: 'L-race' }).frameTree.frame;
-            queueMicrotask(() => {
-              for (const handler of debuggerHandlers)
-                handler(1, 'Page.frameNavigated', { frame: d2 });
-            });
-          }
-        }
-        return answer;
-      }
-      if (method === 'Page.getNavigationHistory') {
-        return { currentIndex: 0, entries: [{ id: 1, url: ordinary, title: 'start' }] };
-      }
-      if (method === 'Runtime.evaluate') {
-        return { result: { type: 'string', value: 'ok' } };
-      }
-      if (method === 'DOM.getDocument') {
-        return { root: { nodeId: 1, documentURL: ERROR_PAGE, children: [] } };
-      }
-      if (method === 'Page.createIsolatedWorld') return { executionContextId: 5 };
-      return {};
-    },
-  });
-  if (opts.nativeCommit || opts.liveFailure) {
-    six.errorDocuments(chrome);
-    nativeFailureEvents(chrome.webNavigation, opts.navUrl ?? failed, opts.liveFailure);
-    deps.attachDebugger = async () => {
-      forwarded.push('debugger.attach');
-      return true;
-    };
-  }
-  if (opts.liveFailure) {
-    deps.attachDebugger = async () => {
-      forwarded.push('debugger.attach');
-      return true;
-    };
-    deps.removeTab = async () => {
-      forwarded.push('tabs.remove');
-    };
-    deps.activateTab = async () => {
-      forwarded.push('tabs.update');
-    };
-    deps.getWindow = async () => {
-      forwarded.push('windows.get');
-      return {};
-    };
-  }
-  if (opts.failedRecord) six.__noteFailedForTest(1, opts.failedRecordUrl ?? failed);
-  await six.handleBridgePortConnect(port, deps);
-  const send = async (raw) => {
-    for (const f of listeners.msg) f(raw);
-    for (let i = 0; i < 200; i++) {
-      await new Promise((r) => setTimeout(r, 2));
-      const reply = published.find((m) => m.kind === 'cdp.response' && m.id === raw.id);
-      if (reply) return reply;
-    }
-    return { timeout: true };
-  };
-  await send({ bridge: 1, channelId: 'c', kind: 'handshake.hello' });
-  await new Promise((r) => setTimeout(r, 10));
-  let id = 0;
-  const cdp = (method, params = {}, sessionId) =>
-    send({
-      bridge: 1,
-      channelId: 'c',
-      kind: 'cdp.request',
-      id: ++id,
-      method,
-      params,
-      ...(sessionId ? { sessionId } : {}),
-    });
-  if (opts.liveFailure) {
-    for (const method of [
-      'Browser.getWindowForTarget',
-      'Target.closeTarget',
-      'Target.activateTarget',
-    ]) {
-      const out = await cdp(method, { targetId: '1' });
-      assert.ok(out.error, method);
-    }
-  }
-  const a = await cdp('Target.attachToTarget', { targetId: '1', flatten: true });
-  const attach = a.error
-    ? { error: typeof a.error === 'string' ? a.error : (a.error.message ?? String(a.error)) }
-    : a.result;
-  const announced = published.filter((m) => m.method === 'Target.attachedToTarget');
-  const detaches = published.filter((m) => m.method === 'Target.detachedFromTarget');
-  const out = {
-    attach,
-    announced,
-    detaches,
-    forwarded,
-    detached,
-  };
-  const sessionId = attach?.sessionId;
-  if (sessionId) {
-    const before = forwarded.length;
-    const reply = await cdp('Page.getFrameTree', {}, sessionId);
-    out.follow = { forwarded: forwarded.slice(before), reply };
-  } else {
-    const ghost = await cdp('Page.getFrameTree', {}, '1');
-    out.ghost = ghost.error?.message ?? ghost.error ?? ghost;
-  }
-  for (const f of listeners.disc) f();
-  if (opts.nativeCommit) chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0 });
-  six.__clearTabShieldsForTest();
-  chrome.webNavigation.getAllFrames = previous;
-  chrome.webNavigation.getFrame = previousFrame;
-  return out;
-}
-
 function assertRefused(out) {
   assert.match(out.attach.error ?? '', refusal);
   assert.equal(out.announced.length, 0);
@@ -432,8 +231,8 @@ function assertAttached(out, title) {
   if (title !== undefined) assert.equal(out.announced[0].params.targetInfo.title, title);
 }
 
-for (const transport of ['seven', 'six-bridge']) {
-  const run = transport === 'seven' ? sevenAttach : sixAttach;
+for (const transport of ['seven']) {
+  const run = sevenAttach;
 
   test(`${transport}: a detached native error commit on a redirect is attachable without probing an unattached target`, async () => {
     const out = await run(() => ({ url: failed, status: 'complete' }), { nativeCommit: true });
@@ -508,7 +307,7 @@ for (const transport of ['seven', 'six-bridge']) {
         },
       },
     };
-    const hold = transport === 'seven' ? 1 : 3;
+    const hold = 1;
     const out = await run(
       (n) =>
         n <= hold
@@ -675,8 +474,7 @@ for (const transport of ['seven', 'six-bridge']) {
           const trees = forwarded.filter(
             (m) => m === 'Page.getFrameTree' || m === 'Page.getResourceTree'
           ).length;
-          if (transport === 'seven') return trees <= 1 ? d1 : d2;
-          return trees <= 2 ? d1 : d2;
+          return trees <= 1 ? d1 : d2;
         },
         navUrl: ordinaryFailed,
       }
@@ -714,7 +512,7 @@ for (const transport of ['seven', 'six-bridge']) {
     const out = await run(() => ({ url: ordinary, title: 'start', status: 'complete' }), {
       tree: () => {
         trees += 1;
-        const first = transport === 'seven' ? trees === 1 : trees <= 2;
+        const first = trees === 1;
         return {
           frameTree: {
             frame: {
@@ -738,7 +536,7 @@ for (const transport of ['seven', 'six-bridge']) {
     const out = await run(() => ({ url: ordinary, title: 'start', status: 'complete' }), {
       tree: () => {
         trees += 1;
-        const first = transport === 'seven' ? trees === 1 : trees <= 2;
+        const first = trees === 1;
         if (first) {
           return {
             frameTree: {
@@ -784,11 +582,9 @@ for (const transport of ['seven', 'six-bridge']) {
     });
     assertRefused(out);
     assert.equal(out.announced.length, 0);
-    if (transport === 'seven') {
-      assert.deepEqual(out.sessions, []);
-      assert.deepEqual(out.tabs, []);
-      assert.deepEqual(out.owned, []);
-    }
+    assert.deepEqual(out.sessions, []);
+    assert.deepEqual(out.tabs, []);
+    assert.deepEqual(out.owned, []);
   });
 
   test(`${transport}: failed record for another URL does not prove the current error root`, async () => {
@@ -886,268 +682,11 @@ test('seven: tab state gone after fresh re-read refuses cleanly', async () => {
   conn.close();
 });
 
-test('six-bridge: non-owner abort leaves a live peer shield and session alone', async () => {
-  for (const trigger of ['fresh', 'gone', 'shield']) {
-    six.__clearTabShieldsForTest();
-    six.__clearWelcomedLeaderPortsForTest();
-    const forwarded = [];
-    const detached = [];
-    let attached = false;
-    let bPhase = false;
-    let bReads = 0;
-    const live = { id: 1, url: ordinaryFailed, title: 'Missing page', status: 'complete' };
-    const ordinaryTree = {
-      frameTree: {
-        frame: {
-          id: 'ROOT',
-          loaderId: 'L1',
-          url: ordinaryFailed,
-          securityOrigin: 'https://ordinary.test',
-          mimeType: 'text/html',
-        },
-      },
-    };
-    const makePort = (doc) => {
-      const listeners = { msg: new Set(), disc: new Set() };
-      const published = [];
-      const port = {
-        name: 'slicc.cdp-bridge',
-        sender: {
-          origin: 'https://www.sliccy.ai',
-          url: 'https://www.sliccy.ai/?slicc=leader',
-          tab: { id: 99 },
-          frameId: 0,
-          documentId: doc,
-        },
-        onMessage: {
-          addListener: (f) => listeners.msg.add(f),
-          removeListener: (f) => listeners.msg.delete(f),
-        },
-        onDisconnect: {
-          addListener: (f) => listeners.disc.add(f),
-          removeListener: () => {},
-        },
-        postMessage: (m) => published.push(m),
-        disconnect: () => {},
-      };
-      return { port, listeners, published };
-    };
-    const a = makePort('doc-a');
-    const b = makePort('doc-b');
-    const deps = six.buildDefaultBridgeSwDeps({
-      readStoredLeaderTabId: async () => 99,
-      readLeaderKind: async () => 'six',
-      isLeaderDocument: async () => true,
-      tabHasProtectedFrame: async () => trigger === 'shield' && bPhase,
-      attachDebugger: async () => {
-        if (attached) return false;
-        attached = true;
-        return true;
-      },
-      detachDebugger: async () => {
-        detached.push(1);
-      },
-      subscribeDebuggerEvents: () => () => {},
-      queryTabs: async () => [live],
-      queryActiveTabId: async () => 1,
-      getTab: async () => {
-        if (!bPhase) return live;
-        bReads += 1;
-        if (trigger === 'gone' && bReads >= 3) return undefined;
-        if (trigger === 'fresh' && bReads >= 3) {
-          return { id: 1, url: failed, title: 'vault.sliccy.ai', status: 'complete' };
-        }
-        return live;
-      },
-      sendDebuggerCommand: async (_tab, method) => {
-        forwarded.push(method);
-        if (method === 'Page.getFrameTree' || method === 'Page.getResourceTree')
-          return ordinaryTree;
-        if (method === 'Page.getNavigationHistory') {
-          return {
-            currentIndex: 0,
-            entries: [{ id: 1, url: ordinaryFailed, title: 'Missing page' }],
-          };
-        }
-        if (method === 'Runtime.evaluate') return { result: { type: 'string', value: 'ok' } };
-        if (method === 'Page.createIsolatedWorld') return { executionContextId: 5 };
-        return {};
-      },
-    });
-    const send = async (side, raw) => {
-      for (const f of side.listeners.msg) f(raw);
-      for (let i = 0; i < 200; i++) {
-        await new Promise((r) => setTimeout(r, 2));
-        const reply = side.published.find((m) => m.kind === 'cdp.response' && m.id === raw.id);
-        if (reply) return reply;
-      }
-      return { timeout: true };
-    };
-    await six.handleBridgePortConnect(a.port, deps);
-    await six.handleBridgePortConnect(b.port, deps);
-    await send(a, { bridge: 1, channelId: 'ca', kind: 'handshake.hello' });
-    await send(b, { bridge: 1, channelId: 'cb', kind: 'handshake.hello' });
-    await new Promise((r) => setTimeout(r, 10));
-    const aAttach = await send(a, {
-      bridge: 1,
-      channelId: 'ca',
-      kind: 'cdp.request',
-      id: 1,
-      method: 'Target.attachToTarget',
-      params: { targetId: '1', flatten: true },
-    });
-    assert.equal(typeof aAttach.result?.sessionId, 'string');
-    assert.equal(six.__hasTabShieldForTest(1), true);
-    const afterA = forwarded.filter((m) => m === 'Fetch.disable').length;
-    const detachedAfterA = detached.length;
-    bPhase = true;
-    bReads = 0;
-    const bAttach = await send(b, {
-      bridge: 1,
-      channelId: 'cb',
-      kind: 'cdp.request',
-      id: 2,
-      method: 'Target.attachToTarget',
-      params: { targetId: '1', flatten: true },
-    });
-    assert.ok(bAttach.error);
-    assert.equal(six.__hasTabShieldForTest(1), true);
-    assert.equal(forwarded.filter((m) => m === 'Fetch.disable').length, afterA);
-    assert.equal(detached.length, detachedAfterA);
-    const snap = six.__bridgePortSnapshotForTest(b.port);
-    assert.deepEqual(snap?.sessions ?? ['missing'], []);
-    assert.deepEqual(snap?.refs ?? ['missing'], []);
-    assert.ok(!(snap?.owned ?? [1]).includes(1));
-    for (const f of a.listeners.disc) f();
-    for (const f of b.listeners.disc) f();
-    six.__clearTabShieldsForTest();
-  }
-});
-
-test('six-bridge: owner abort tears down even when a live session still uses the tab', async () => {
-  six.__clearTabShieldsForTest();
-  six.__clearWelcomedLeaderPortsForTest();
-  const forwarded = [];
-  const detached = [];
-  const published = [];
-  const listeners = { msg: new Set(), disc: new Set() };
-  let phase = 'first';
-  let reads = 0;
-  const live = { id: 1, url: ordinaryFailed, title: 'Missing page', status: 'complete' };
-  const ordinaryTree = {
-    frameTree: {
-      frame: {
-        id: 'ROOT',
-        loaderId: 'L1',
-        url: ordinaryFailed,
-        securityOrigin: 'https://ordinary.test',
-        mimeType: 'text/html',
-      },
-    },
-  };
-  const port = {
-    name: 'slicc.cdp-bridge',
-    sender: {
-      origin: 'https://www.sliccy.ai',
-      url: 'https://www.sliccy.ai/?slicc=leader',
-      tab: { id: 99 },
-      frameId: 0,
-      documentId: 'doc-owner',
-    },
-    onMessage: {
-      addListener: (f) => listeners.msg.add(f),
-      removeListener: (f) => listeners.msg.delete(f),
-    },
-    onDisconnect: {
-      addListener: (f) => listeners.disc.add(f),
-      removeListener: () => {},
-    },
-    postMessage: (m) => published.push(m),
-    disconnect: () => {},
-  };
-  const deps = six.buildDefaultBridgeSwDeps({
-    readStoredLeaderTabId: async () => 99,
-    readLeaderKind: async () => 'six',
-    isLeaderDocument: async () => true,
-    tabHasProtectedFrame: async () => false,
-    attachDebugger: async () => true,
-    detachDebugger: async () => {
-      detached.push(1);
-    },
-    subscribeDebuggerEvents: () => () => {},
-    queryTabs: async () => [live],
-    queryActiveTabId: async () => 1,
-    getTab: async () => {
-      if (phase !== 'second') return live;
-      reads += 1;
-      if (reads >= 3) return { id: 1, url: failed, title: 'vault.sliccy.ai', status: 'complete' };
-      return live;
-    },
-    sendDebuggerCommand: async (_tab, method) => {
-      forwarded.push(method);
-      if (method === 'Page.getFrameTree' || method === 'Page.getResourceTree') return ordinaryTree;
-      if (method === 'Page.getNavigationHistory') {
-        return {
-          currentIndex: 0,
-          entries: [{ id: 1, url: ordinaryFailed, title: 'Missing page' }],
-        };
-      }
-      if (method === 'Runtime.evaluate') return { result: { type: 'string', value: 'ok' } };
-      if (method === 'Page.createIsolatedWorld') return { executionContextId: 5 };
-      return {};
-    },
-  });
-  const send = async (raw) => {
-    for (const f of listeners.msg) f(raw);
-    for (let i = 0; i < 200; i++) {
-      await new Promise((r) => setTimeout(r, 2));
-      const reply = published.find((m) => m.kind === 'cdp.response' && m.id === raw.id);
-      if (reply) return reply;
-    }
-    return { timeout: true };
-  };
-  await six.handleBridgePortConnect(port, deps);
-  await send({ bridge: 1, channelId: 'c', kind: 'handshake.hello' });
-  await new Promise((r) => setTimeout(r, 10));
-  const first = await send({
-    bridge: 1,
-    channelId: 'c',
-    kind: 'cdp.request',
-    id: 1,
-    method: 'Target.attachToTarget',
-    params: { targetId: '1', flatten: true },
-  });
-  assert.equal(typeof first.result?.sessionId, 'string');
-  assert.equal(six.__hasTabShieldForTest(1), true);
-  assert.ok((six.__bridgePortSnapshotForTest(port)?.owned ?? []).includes(1));
-  phase = 'second';
-  reads = 0;
-  const second = await send({
-    bridge: 1,
-    channelId: 'c',
-    kind: 'cdp.request',
-    id: 2,
-    method: 'Target.attachToTarget',
-    params: { targetId: '1', flatten: true },
-  });
-  assert.ok(second.error);
-  assert.ok(forwarded.includes('Fetch.disable'));
-  assert.ok(detached.length > 0);
-  assert.equal(six.__hasTabShieldForTest(1), false);
-  const snap = six.__bridgePortSnapshotForTest(port);
-  assert.ok(!(snap?.owned ?? [1]).includes(1));
-  for (const f of listeners.disc) f();
-  six.__clearTabShieldsForTest();
-});
-
 const host = 'vault.sliccy.ai';
 const origin = 'https://vault.sliccy.ai';
 
-for (const transport of ['seven', 'six-bridge']) {
-  const redact =
-    transport === 'seven'
-      ? (value, method) => redactProtected(value, anyProtected, method)
-      : (value, method) => sixShield.redactProtected(value, method);
+for (const transport of ['seven']) {
+  const redact = (value, method) => redactProtected(value, anyProtected, method);
 
   test(`${transport}: chrome-error targetInfo title is not a failed host`, () => {
     const changed = redact(
@@ -1718,171 +1257,8 @@ async function sevenSession(opts = {}) {
   };
 }
 
-async function sixSession(opts = {}) {
-  six.__clearTabShieldsForTest();
-  six.__clearWelcomedLeaderPortsForTest();
-  let tree = opts.tree ?? errorTree(ordinaryFailed, { loaderId: 'L1' });
-  let navUrl = opts.navUrl ?? ordinaryFailed;
-  let tabUrl = opts.tabUrl ?? navUrl;
-  let tabTitle = opts.tabTitle ?? 'Missing page';
-  const published = [];
-  const detached = [];
-  const listeners = { msg: new Set(), disc: new Set() };
-  const debuggerHandlers = new Set();
-  const priorFrames = chrome.webNavigation.getAllFrames;
-  chrome.webNavigation.getAllFrames = async () => [navFrame(navUrl)];
-  const port = {
-    name: 'slicc.cdp-bridge',
-    sender: {
-      origin: 'https://www.sliccy.ai',
-      url: 'https://www.sliccy.ai/?slicc=leader',
-      tab: { id: 99 },
-      frameId: 0,
-      documentId: 'doc',
-    },
-    onMessage: {
-      addListener: (f) => listeners.msg.add(f),
-      removeListener: (f) => listeners.msg.delete(f),
-    },
-    onDisconnect: {
-      addListener: (f) => listeners.disc.add(f),
-      removeListener: () => {},
-    },
-    postMessage: (m) => published.push(m),
-    disconnect: () => {},
-  };
-  const deps = six.buildDefaultBridgeSwDeps({
-    readStoredLeaderTabId: async () => 99,
-    readLeaderKind: async () => 'six',
-    isLeaderDocument: async () => true,
-    tabHasProtectedFrame: async () => false,
-    attachDebugger: async () => true,
-    detachDebugger: async () => {
-      detached.push(1);
-    },
-    subscribeDebuggerEvents: (handler) => {
-      debuggerHandlers.add(handler);
-      return () => debuggerHandlers.delete(handler);
-    },
-    queryTabs: async () => [{ id: 1, url: tabUrl, title: tabTitle, status: 'complete' }],
-    queryActiveTabId: async () => 1,
-    getTab: async () => ({ id: 1, url: tabUrl, title: tabTitle, status: 'complete' }),
-    sendDebuggerCommand: async (_tab, method) => {
-      if (method === 'Page.getFrameTree' || method === 'Page.getResourceTree') return tree;
-      if (method === 'Page.getNavigationHistory') {
-        return { currentIndex: 0, entries: [{ id: 1, url: tabUrl, title: tabTitle }] };
-      }
-      if (method === 'DOM.getDocument') {
-        return {
-          root: {
-            nodeId: 1,
-            documentURL: ERROR_PAGE,
-            baseURL: ERROR_PAGE,
-            attributes: opts.domAttributes ?? ['name', host, 'id', 'panel'],
-            children: [{ nodeId: 2, nodeName: '#text', nodeValue: opts.domText ?? host }],
-          },
-        };
-      }
-      if (method === 'DOM.describeNode') {
-        return {
-          node: {
-            nodeId: 1,
-            documentURL: ERROR_PAGE,
-            baseURL: ERROR_PAGE,
-            attributes: opts.domAttributes ?? ['name', host],
-          },
-        };
-      }
-      if (method === 'DOM.getOuterHTML') {
-        return { outerHTML: opts.outerHTML ?? `<html name="${host}">${host}</html>` };
-      }
-      if (method === 'Runtime.evaluate') {
-        return { result: { type: 'string', value: opts.domText ?? host } };
-      }
-      if (method === 'Page.captureScreenshot') return { data: 'abc' };
-      if (method === 'Page.createIsolatedWorld') return { executionContextId: 5 };
-      if (method === 'Input.dispatchMouseEvent') return {};
-      return {};
-    },
-  });
-  await six.handleBridgePortConnect(port, deps);
-  const send = async (raw) => {
-    for (const f of listeners.msg) f(raw);
-    for (let i = 0; i < 200; i++) {
-      await new Promise((r) => setTimeout(r, 2));
-      const reply = published.find((m) => m.kind === 'cdp.response' && m.id === raw.id);
-      if (reply) return reply;
-    }
-    return { timeout: true };
-  };
-  await send({ bridge: 1, channelId: 'c', kind: 'handshake.hello' });
-  await new Promise((r) => setTimeout(r, 10));
-  let id = 0;
-  const cdp = (method, params = {}, sessionId) =>
-    send({
-      bridge: 1,
-      channelId: 'c',
-      kind: 'cdp.request',
-      id: ++id,
-      method,
-      params,
-      ...(sessionId ? { sessionId } : {}),
-    });
-  const a = await cdp('Target.attachToTarget', { targetId: '1', flatten: true });
-  if (a.error) {
-    chrome.webNavigation.getAllFrames = priorFrames;
-    throw new Error(typeof a.error === 'string' ? a.error : (a.error.message ?? String(a.error)));
-  }
-  const sessionId = a.result.sessionId;
-  return {
-    sessionId,
-    published,
-    detached,
-    command: async (method, params = {}) => {
-      const reply = await cdp(method, params, sessionId);
-      if (reply.error) {
-        return {
-          error:
-            typeof reply.error === 'string'
-              ? reply.error
-              : (reply.error.message ?? String(reply.error)),
-        };
-      }
-      return { result: reply.result };
-    },
-    navigate(nextTree, nextNav, title = tabTitle) {
-      tree = nextTree;
-      navUrl = nextNav;
-      tabUrl = nextNav;
-      tabTitle = title;
-      for (const handler of debuggerHandlers) {
-        handler(1, 'Page.frameNavigated', { frame: nextTree.frameTree.frame });
-      }
-    },
-    fire(method, params) {
-      for (const handler of debuggerHandlers) handler(1, method, params);
-    },
-    stillAttached() {
-      return {
-        sessions: six.__bridgePortSnapshotForTest(port)?.sessions ?? [],
-        shield: six.__hasTabShieldForTest(1),
-        owned: six.__bridgePortSnapshotForTest(port)?.owned ?? [],
-        detached: detached.length,
-      };
-    },
-    info() {
-      return undefined;
-    },
-    close() {
-      for (const f of listeners.disc) f();
-      six.__clearTabShieldsForTest();
-      chrome.webNavigation.getAllFrames = priorFrames;
-    },
-  };
-}
-
-for (const transport of ['seven', 'six-bridge']) {
-  const open = transport === 'seven' ? sevenSession : sixSession;
+for (const transport of ['seven']) {
+  const open = sevenSession;
 
   test(`${transport}: chrome-error DOM reads refuse protected and scrub unproven`, async () => {
     const protectedSession = await open();
@@ -1893,14 +1269,9 @@ for (const transport of ['seven', 'six-bridge']) {
       assert.match(String(reply.error ?? ''), refusal, method);
     }
     const sealed = protectedSession.stillAttached();
-    if (transport === 'seven') {
-      assert.deepEqual(sealed.sessions, ['1']);
-      assert.deepEqual(sealed.tabs, [1]);
-      assert.deepEqual(sealed.owned, [1]);
-    } else {
-      assert.equal(sealed.shield, true);
-      assert.ok((sealed.owned ?? []).includes(1));
-    }
+    assert.deepEqual(sealed.sessions, ['1']);
+    assert.deepEqual(sealed.tabs, [1]);
+    assert.deepEqual(sealed.owned, [1]);
     assert.equal(sealed.detached, 0);
     protectedSession.close();
 
@@ -1968,17 +1339,12 @@ for (const transport of ['seven', 'six-bridge']) {
       assert.match(String(reply.error ?? ''), refusal, method);
     }
     const live = session.stillAttached();
-    if (transport === 'seven') {
-      assert.deepEqual(live.sessions, ['1']);
-      assert.deepEqual(live.owned, [1]);
-      const info = session.info();
-      assert.equal(info.url, origin);
-      assert.equal(info.title, origin);
-      assert.ok(!String(info.title).includes(host) || info.title === origin);
-    } else {
-      assert.equal(live.shield, true);
-      assert.ok((live.owned ?? []).includes(1));
-    }
+    assert.deepEqual(live.sessions, ['1']);
+    assert.deepEqual(live.owned, [1]);
+    const info = session.info();
+    assert.equal(info.url, origin);
+    assert.equal(info.title, origin);
+    assert.ok(!String(info.title).includes(host) || info.title === origin);
     assert.equal(live.detached, 0);
     session.close();
   });
