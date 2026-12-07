@@ -46,7 +46,7 @@
     "esbuild@0.28.2": true
   },
   "dependencies": {
-    "@ai-ecoverse/cherry": "6.260.21"
+    "@ai-ecoverse/cherry": "6.262.5"
   },
   "slicc": {
     "unitSources": [
