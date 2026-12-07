@@ -56,7 +56,7 @@ test('the document gates and init prefix give identical decisions with Wasm or C
 });
 
 test('the shipped classifier is small, and both backends match every published URL and role', async () => {
-  assert.equal(documentClassifier, classifierSource(catalog));
+  assert.ok(documentClassifier.includes(classifierSource(catalog)));
   for (const name of ['seven-gate-main.js', 'seven-gate.js', 'init-guard.js']) {
     assert.ok(Buffer.byteLength(await asset(name)) < 300_000, name);
   }

@@ -42,6 +42,7 @@ import {
 } from './guard.js';
 import { PageLogs } from './logs.js';
 import { protectedRules } from './protected-rules.js';
+import { projectSealedTree, sealedTreePage } from './sealed-tree.js';
 import {
   ABOUT_OTHER,
   ABOUT_STUCK,
@@ -249,6 +250,10 @@ function refusal() {
 
 function sealedRoot(tab) {
   return tab.sealedFailedUrl || tab.residual.has(tab.mainFrameId);
+}
+
+function sealedTreeRead(tab, method) {
+  return protectedRules.documentLock.projectedTreeReads.includes(method) && sealedRoot(tab);
 }
 
 function sealsEvents(tab) {
@@ -2345,12 +2350,62 @@ class Connection {
     if (this.state.sessions.get(sessionId) !== expected) refusal();
   }
 
+  async sealedTreeSnapshot(tabId, tab, sessionId) {
+    const revision = tab.originRevision;
+    const session = this.state.sessions.get(sessionId);
+    const current = () =>
+      session &&
+      session.tabId === tabId &&
+      this.state.sessions.get(sessionId) === session &&
+      this.tabState(tabId) === tab &&
+      tab.originRevision === revision &&
+      !this.closed;
+    const raw = await readTab(this.api, tabId);
+    const tree = (await frameTree((m, p) => this.send(tabId, m, p)))?.frameTree;
+    const root = tree?.frame;
+    if (
+      !current() ||
+      !root?.id ||
+      root.id !== tab.mainFrameId ||
+      !root.loaderId ||
+      root.loaderId !== tab.documents.frames.get(root.id)?.loaderId ||
+      !sealedRoot(tab)
+    )
+      refusal();
+    if (tab.sealedFailedUrl) {
+      if (!verifiedErrorDocument({ url: tab.sealedFailedUrl }, root)) refusal();
+      await demandTab(verifiedErrorDocument(raw, root) ? errorView(raw) : raw);
+    } else {
+      if (tab.residual.get(root.id) !== root.loaderId || !needsOrigin(root)) refusal();
+      await demandTab(raw);
+    }
+    await this.resolveTree(tabId, tree);
+    if (!current()) refusal();
+    return sealedTreePage(tree, tab);
+  }
+
+  async sealedTreeCommand(tabId, tab, sessionId, method, params) {
+    const session = this.sessionOf(sessionId);
+    const before = await this.sealedTreeSnapshot(tabId, tab, sessionId);
+    const decision = guard.command({ page: before, method, params });
+    if (decision.action !== 'allow' || decision.replyFilter !== 'frameTree') refusal();
+    const observed = { revision: before.revision, mixed: guard.page(before).mixed };
+    const result = await bounded(this.send(tabId, method, params), 5000, 'sealed tree').catch(() =>
+      refusal()
+    );
+    const after = await this.sealedTreeSnapshot(tabId, tab, sessionId);
+    if (this.state.sessions.get(sessionId) !== session) refusal();
+    return projectSealedTree(method, params, after, result, observed);
+  }
+
   async sessionCommand(message, params, claim) {
     const { method, sessionId } = message;
     const session = this.sessionOf(sessionId);
     const { tabId } = session;
     const tab = this.tabState(tabId);
     if (lockSetup(method)) return this.subscribe(tabId, tab, method, params, sessionId, session);
+    if (sealedTreeRead(tab, method))
+      return this.sealedTreeCommand(tabId, tab, sessionId, method, params);
     const seen = await this.admit(tabId, tab, method, params, sessionId);
     tab.pageUrl = seen.url;
     if (method.startsWith('Target.')) {

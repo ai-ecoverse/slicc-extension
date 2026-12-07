@@ -121,7 +121,7 @@ function main() {
   const classify = classifierSource(catalog);
   writeFileSync(
     join(ext, 'init-guard.js'),
-    `export const documentClassifier = ${JSON.stringify(classify)};\n`
+    `const factory = () => (${classify});\nexport const documentClassifier = '(' + factory.toString() + ')()';\n`
   );
   const matcher = require.resolve('@ai-ecoverse/slicc-browsers/protected.mjs');
   for (const gate of ['seven-gate.js', 'seven-gate-main.js']) {

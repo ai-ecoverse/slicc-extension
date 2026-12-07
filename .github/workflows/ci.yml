@@ -36,6 +36,10 @@ jobs:
         test/integration/guard-seven-lagging.test.mjs
         test/integration/guard-seven-prompt.test.mjs
         test/integration/page-version.test.mjs
+        test/integration/packaged-engine.test.mjs
+        test/integration/privileged.test.mjs
+        test/integration/sealed-tree-projection.test.mjs
+        test/integration/seven-startup-cost.test.mjs
         test/integration/security.test.mjs
       shards: 4
       timeout-minutes: 30
@@ -106,6 +110,7 @@ jobs:
         test/integration/redirect-leak.test.mjs
         test/integration/redirect-modes.test.mjs
         test/integration/route-hint.test.mjs
+        test/integration/sealed-tree-projection.test.mjs
         test/integration/security.test.mjs
         test/integration/seven-host.test.mjs
         test/integration/seven.test.mjs

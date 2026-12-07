@@ -45,6 +45,8 @@ The extension has no `externally_connectable`, so no web page, www included, get
 
 `sliccExtension.signIn({ clientId, scopes, imsEnvironment })` signs in to Adobe IMS with `chrome.identity.launchWebAuthFlow`.
 
+On an attached sealed root, parameterless `Page.getFrameTree` and `Page.getResourceTree` can return origin-only root metadata. Seven checks the root, loader and session independently before and after the read and publishes only the engine-projected reply. Resources on the sealed root are withheld; changed or unverified placement refuses the read.
+
 ## Handshake
 
 At `document_start` on `https://*.sliccy.ai/*` the extension defines a frozen `globalThis.sliccExtension` in the page's own world.

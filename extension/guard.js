@@ -66,22 +66,7 @@ export function sealedInfo(info, failedUrl) {
 
 export function sealedMetadata(method, result, failedUrl, failedRead) {
   if (!failedUrl && !failedRead) return result;
-  if (method === 'Page.getFrameTree') {
-    const frame = result.frameTree?.frame;
-    if (!frame) throw new Error(failure);
-    const unreachableUrl = failedUrl || frame.unreachableUrl;
-    return {
-      frameTree: {
-        frame: {
-          id: frame.id,
-          loaderId: frame.loaderId,
-          url: unreachableUrl ? 'chrome-error://chromewebdata/' : originOnly(frame.url),
-          securityOrigin: '',
-          ...(unreachableUrl ? { unreachableUrl: originOnly(unreachableUrl) } : {}),
-        },
-      },
-    };
-  }
+  if (protectedRules.documentLock.projectedTreeReads.includes(method)) throw new Error(failure);
   if (method === 'Page.getNavigationHistory') {
     const entry = result.entries?.[result.currentIndex];
     if (!entry) throw new Error(failure);
