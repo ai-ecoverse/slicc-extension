@@ -167,6 +167,72 @@ async function fixture(transport) {
   };
 }
 
+for (const outcome of [
+  'unlocked',
+  'still locked',
+  'same loader',
+  'child pending',
+  'detached',
+  'overflow',
+]) {
+  test(`seven rechecks recovering Console and Log entries: ${outcome}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const f = await fixture('seven');
+    t.after(f.close);
+    f.reset(() => ({ id: 1, url: ordinary, status: 'complete' }));
+    assert.deepEqual(await f.command('Console.enable'), {});
+    f.reset(() => ({ id: 1, url: ordinary, status: 'loading' }));
+    f.history(() => ({ currentIndex: 0, entries: [{ url: protectedUrl }] }));
+    assert.deepEqual(await f.command('Log.enable'), {});
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.history(async () => {
+      entered.resolve();
+      await release.promise;
+      return {
+        currentIndex: 0,
+        entries: [{ url: outcome === 'still locked' ? protectedUrl : ordinary }],
+      };
+    });
+    const emit = (method, params) => f.control.connection.onEvent({ tabId: 1 }, method, params);
+    const root = { ...frame(ordinary), loaderId: outcome === 'same loader' ? 'L1' : 'recovery' };
+    f.browserTree(() => ({ frameTree: { frame: root } }));
+    const commit = emit('Page.frameNavigated', { frame: root });
+    await entered.promise;
+    const published = () =>
+      f.published
+        .filter((r) => ['Console.messageAdded', 'Log.entryAdded'].includes(r.method))
+        .map((r) => (r.params.message ?? r.params.entry).text);
+    const count = outcome === 'overflow' ? 48 : 2;
+    const logs = Array.from({ length: count }, (_, i) =>
+      i % 2
+        ? emit('Log.entryAdded', { entry: { text: String(i) } })
+        : emit('Console.messageAdded', { message: { text: String(i) } })
+    );
+    try {
+      if (outcome === 'child pending') await emit('Page.frameStartedLoading', { frameId: 'child' });
+      if (outcome === 'detached')
+        await f.control.connection.dispatch({
+          method: 'Target.detachFromTarget',
+          params: { sessionId: '1' },
+        });
+      assert.deepEqual(published(), []);
+    } finally {
+      release.resolve();
+    }
+    await Promise.allSettled([commit, ...logs]);
+    assert.deepEqual(
+      published(),
+      outcome === 'overflow'
+        ? Array.from({ length: 32 }, (_, i) => String(i))
+        : outcome === 'unlocked'
+          ? ['0', '1']
+          : []
+    );
+  });
+}
+
 for (const transport of ['seven']) {
   test(`${transport}: stock setup stays active through history lock, ordinary recovery and protected Back`, async (t) => {
     const f = await fixture(transport);
@@ -213,13 +279,23 @@ for (const transport of ['seven']) {
         : { currentIndex: 0, entries: [{ id: 1, url: current }] }
     );
     f.reset(() => ({ id: 1, url: ordinary, status: 'complete' }));
-    const committing = emit('Page.frameNavigated', { frame: frame(ordinary) });
+    const document = { ...frame(ordinary), loaderId: 'recovered-loader' };
+    f.browserTree(() => ({ frameTree: { frame: document } }));
+    const committing = emit('Page.frameNavigated', { frame: document });
     await sampled;
     const recovered = marker('recovered');
+    const next = marker('next');
+    assert.ok(!f.published.some((row) => ['recovered', 'next'].includes(row.params?.entry?.text)));
     current = ordinary;
     release();
     await committing;
     assert.equal(await recovered, true);
+    assert.equal(await next, true);
+    assert.deepEqual(f.published.map((row) => row.params?.entry?.text).filter(Boolean), [
+      'recovered',
+      'next',
+    ]);
+    assert.equal(await marker('after unlock'), true);
     assert.ok(f.historyReads() >= 2, 'the stale sample could not reopen the subscription');
     assert.deepEqual(await f.command('DOM.getDocument', {}), {});
     current = protectedUrl;

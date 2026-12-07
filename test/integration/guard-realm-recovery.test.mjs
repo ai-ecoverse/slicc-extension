@@ -56,7 +56,7 @@ async function page(t) {
     if (method === 'Page.getFrameTree') {
       if (f.root) result.frameTree.frame = { ...f.root };
       result.frameTree.childFrames = f.frames.map((frame) => ({ frame: { ...frame } }));
-      await f.treeRead?.();
+      await f.treeRead?.(result);
     }
     return result;
   };
@@ -285,8 +285,8 @@ for (const read of ['treeRead', 'nodeRead']) {
   });
 }
 
-for (const allowed of [true, false]) {
-  test(`a moved notice and its queued payload settle across ${allowed ? 'allowed' : 'denied'} setup`, {
+for (const setupResult of ['allowed', 'denied', 'read failed']) {
+  test(`a moved notice and its queued payload settle across ${setupResult} setup`, {
     timeout: 5000,
   }, async (t) => {
     const f = await retiredDefault(t);
@@ -302,7 +302,8 @@ for (const allowed of [true, false]) {
     const read = f.api.tabs.get;
     f.api.tabs.get = async (id) => {
       await setup.wait();
-      return allowed ? read(id) : { id, url: vault, status: 'complete' };
+      if (setupResult === 'read failed') throw new Error('cannot read tab');
+      return setupResult === 'allowed' ? read(id) : { id, url: vault, status: 'complete' };
     };
     const checking = f.command('Network.enable');
     await setup.entered;
@@ -327,7 +328,7 @@ for (const allowed of [true, false]) {
       f.messages
         .filter((e) => e.params?.context?.id === 24 || e.params?.executionContextId === 24)
         .map((e) => e.method),
-      allowed ? [created, binding] : []
+      setupResult === 'allowed' ? [created, binding] : []
     );
   });
 }
@@ -344,7 +345,9 @@ test('a document mismatch does not qualify for an immediate retry even when anot
   assert.equal(f.reports(created, 24).length, 0);
 });
 
-test('a replacement notice retries a moved proof only once and enable can resume it', async (t) => {
+test('a replacement notice retries a moved proof only once and enable can resume it', {
+  timeout: 5000,
+}, async (t) => {
   const f = await retiredDefault(t);
   let checks = 0;
   f.treeRead = async () => {
@@ -603,4 +606,186 @@ test('a proven ordinary realm still delivers alongside a protected remote siblin
   f.frames = [frame];
   await f.emit('Page.frameNavigated', { frame });
   await delivers(f, 1);
+});
+
+for (const [realmFrame, changed] of [
+  ['root', 'root'],
+  ['child', 'child'],
+  ['child', 'root'],
+]) {
+  test(`a moved ${realmFrame} replacement notice is not retried after a ${changed} document change`, {
+    timeout: 5000,
+  }, async (t) => {
+    const f = await retiredDefault(t);
+    if (realmFrame === 'child') {
+      f.frames = [child];
+      await f.emit('Page.frameNavigated', { frame: child });
+    }
+    let checks = 0;
+    f.treeRead = async (result) => {
+      if (++checks > 1) return;
+      if (changed === 'root') {
+        f.root = { id: 'root', url: ordinary, securityOrigin: ordinary, loaderId: 'moved-root' };
+        result.frameTree.frame = { ...f.root };
+        await f.emit('Page.frameNavigated', { frame: f.root });
+      } else {
+        f.frames = [{ ...child, loaderId: 'moved-child' }];
+        result.frameTree.childFrames = [{ frame: { ...f.frames[0] } }];
+        await f.emit('Page.frameNavigated', { frame: f.frames[0] });
+      }
+    };
+    await f.replace(realmFrame);
+    assert.equal(checks, 1);
+    assert.equal(f.reports(created, 24).length, 0);
+  });
+}
+
+const sealedChild = {
+  ...child,
+  url: 'chrome-error://chromewebdata/',
+  securityOrigin: '://',
+  unreachableUrl: vault,
+};
+
+for (const [name, sibling, expected] of [
+  ['an ordinary', { ...child, id: 'sibling' }, ['one', 'two']],
+  ['a sealed', { ...sealedChild, id: 'sibling' }, ['one']],
+]) {
+  test(`a realm event queued behind a slower one is rechecked after ${name} frame appears`, {
+    timeout: 5000,
+  }, async (t) => {
+    const f = await page(t);
+    const gate = barrier();
+    f.treeRead = () => {
+      f.treeRead = undefined;
+      return gate.wait();
+    };
+    const send = (payload) => f.emit(binding, { ...cases[binding](1), payload });
+    const first = send('one');
+    await gate.entered;
+    const later = send('two');
+    await new Promise(setImmediate);
+    f.frames = [sibling];
+    await f.emit('Page.frameAttached', { frameId: sibling.id, parentFrameId: 'root' });
+    gate.release();
+    await Promise.all([first, later]);
+    assert.deepEqual(
+      f.reports(binding, 1).map((e) => e.params.payload),
+      expected
+    );
+  });
+}
+
+for (const snapshot of ['before hold', 'during hold']) {
+  test(`a replacement notice resumes after a child seal with a snapshot from ${snapshot}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const f = await retiredDefault(t);
+    f.treeRead = async (result) => {
+      f.treeRead = undefined;
+      f.frames = [sealedChild];
+      await f.emit('Page.frameNavigated', { frame: sealedChild });
+      if (snapshot === 'during hold') result.frameTree.childFrames = [{ frame: sealedChild }];
+    };
+    await f.replace();
+    assert.equal(f.reports(created, 24).length, 0);
+    f.frames = [];
+    await f.emit('Page.frameDetached', { frameId: child.id, reason: 'remove' });
+    await f.emit('Page.loadEventFired', { timestamp: 1 });
+    assert.equal(f.reports(created, 24).length, 1);
+  });
+}
+
+test('a hold starting during the final seal check also replays the replacement notice', {
+  timeout: 5000,
+}, async (t) => {
+  const f = await retiredDefault(t);
+  f.nodeRead = () => {
+    f.nodeRead = undefined;
+    f.treeRead = async () => {
+      f.treeRead = undefined;
+      f.frames = [sealedChild];
+      await f.emit('Page.frameNavigated', { frame: sealedChild });
+    };
+  };
+  await f.replace();
+  assert.equal(f.reports(created, 24).length, 0);
+  f.frames = [];
+  await f.emit('Page.frameDetached', { frameId: child.id, reason: 'remove' });
+  assert.equal(f.reports(created, 24).length, 1);
+});
+
+test('a replacement notice held after its proof is replayed when the hold lifts', {
+  timeout: 5000,
+}, async (t) => {
+  const f = await retiredDefault(t);
+  let history = ordinary;
+  const send = f.api.debugger.sendCommand;
+  f.api.debugger.sendCommand = async (source, method, params) =>
+    method === 'Page.getNavigationHistory'
+      ? { currentIndex: 0, entries: [{ url: history }] }
+      : send(source, method, params);
+  const read = f.api.tabs.get;
+  f.api.tabs.get = async (id) => ({ ...(await read(id)), status: 'loading' });
+  f.nodeRead = async () => {
+    f.nodeRead = undefined;
+    history = vault;
+    assert.deepEqual((await f.command('Log.enable')).result, {});
+  };
+  await f.replace();
+  assert.equal(f.reports(created, 24).length, 0);
+  history = ordinary;
+  assert.deepEqual((await f.command('Log.enable')).result, {});
+  assert.equal(f.reports(created, 24).length, 1);
+});
+
+test('a queued realm payload rechecks a sibling commit during its first tree read', {
+  timeout: 5000,
+}, async (t) => {
+  const f = await earlyRealm(t);
+  const gate = barrier();
+  const sibling = { ...child, id: 'sibling', loaderId: 'sibling-doc' };
+  let reads = 0;
+  f.treeRead = async () => {
+    if (++reads === 1) return gate.wait();
+    if (reads === 2) {
+      f.frames.push(sibling);
+      await f.emit('Page.frameNavigated', { frame: sibling });
+    }
+  };
+  const send = (payload) => f.emit(binding, { ...cases[binding](24), payload });
+  const first = send('first');
+  await gate.entered;
+  const queued = send('queued');
+  try {
+    await new Promise(setImmediate);
+    assert.equal(f.reports(binding, 24).length, 0);
+  } finally {
+    gate.release();
+  }
+  await Promise.all([first, queued]);
+  assert.equal(f.reports(binding, 24).at(-1)?.params.payload, 'queued');
+});
+
+test('a sealed snapshot whose hold already lifted schedules one fresh notice proof', {
+  timeout: 5000,
+}, async (t) => {
+  const f = await retiredDefault(t);
+  let reads = 0;
+  f.nodeRead = () => {
+    reads++;
+  };
+  f.treeRead = async (snapshot) => {
+    f.treeRead = undefined;
+    f.frames = [sealedChild];
+    await f.emit('Page.frameNavigated', { frame: sealedChild });
+    snapshot.frameTree.childFrames = [{ frame: sealedChild }];
+    f.frames = [];
+    await f.emit('Page.frameDetached', { frameId: sealedChild.id, reason: 'remove' });
+  };
+  await f.replace();
+  assert.equal(f.reports(created, 24).length, 1);
+  assert.equal(reads, 2);
+  await f.emit('Page.loadEventFired', { timestamp: 1 });
+  assert.equal(reads, 2);
 });

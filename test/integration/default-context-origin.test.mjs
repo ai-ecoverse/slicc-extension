@@ -215,9 +215,10 @@ for (const transport of ['seven']) {
       },
     });
     t.after(f.close);
+    assert.deepEqual(await f.command('Log.enable'), { result: {} });
     f.tab.status = 'loading';
     hold = true;
-    const enables = Promise.all(['Network.enable', 'Log.enable'].map((m) => f.command(m)));
+    const enables = Promise.all(['Network.enable', 'CSS.enable'].map((m) => f.command(m)));
     await entered.promise;
     const from = f.published.length;
     const names = [
