@@ -655,7 +655,8 @@ test('per-document engine startup on ordinary and strict-CSP pages', async (t) =
       await tab.goto(url);
       const sample = await tab.until((href) => location.href === href && globalThis.sample, url);
       assert.ok(Number.isFinite(sample.ms), JSON.stringify(sample));
-      assert.deepEqual([sample.compiled, sample.blocked], path === '/doc' ? [1, 0] : [0, 1], path);
+      assert.equal(sample.compiled > 0, path === '/doc', path);
+      assert.equal(sample.blocked > 0, path === '/strict-csp', path);
       list.push(sample.ms);
     }
   }

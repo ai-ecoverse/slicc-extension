@@ -102,7 +102,7 @@ async function settled(chrome, sessionId, url, failed = false) {
 }
 
 function redacted(tree, protectedUrl) {
-  assert.equal(tree.frameTree?.frame?.url, errorPage);
+  assert.equal(tree.frameTree?.frame?.url, new URL(protectedUrl).origin);
   assert.equal(tree.frameTree.frame.unreachableUrl, new URL(protectedUrl).origin);
   const text = JSON.stringify(tree);
   assert.ok(!text.includes(marker), 'no fake id in metadata');
@@ -244,7 +244,15 @@ async function row(t, chrome, site, transport, variant, ownClient = false) {
       assert.equal(info.targetInfo.url, new URL(site.protectedUrl).origin);
       assert.equal(info.targetInfo.title, new URL(site.protectedUrl).origin);
       assert.ok(!JSON.stringify(info).includes(marker), 'target metadata is redacted');
-      const tree = pending ?? (await send('Page.getFrameTree'));
+      if (pending) {
+        assert.match(
+          pending.error ?? '',
+          /^slicc: refused:/,
+          'a read crossing into the seal is stale'
+        );
+        assert.equal(pending.result, undefined);
+      }
+      const tree = await send('Page.getFrameTree');
       assert.equal(tree.error, undefined, 'frame tree answers');
       redacted(tree.result, site.protectedUrl);
       const sealed = await page.evaluate(async (sessionId) => {

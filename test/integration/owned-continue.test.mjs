@@ -154,7 +154,7 @@ async function row(t, chrome, sw, site, transport, gate) {
     });
     const tree = await send('Page.getFrameTree');
     assert.equal(tree.error, undefined);
-    assert.equal(tree.result?.frameTree?.frame?.url, errorPage);
+    assert.equal(tree.result?.frameTree?.frame?.url, new URL(site.protectedUrl).origin);
     assert.equal(tree.result.frameTree.frame.unreachableUrl, new URL(site.protectedUrl).origin);
     assert.ok(!JSON.stringify(tree).includes('private-marker'), 'metadata stays redacted');
     const sealed = await send('Runtime.evaluate', {

@@ -1,4 +1,4 @@
-import { documentEngine } from './init-guard.js';
+import { documentClassifier } from './init-guard.js';
 import { engine } from './protected.mjs';
 import { protectedRules } from './protected-rules.js';
 
@@ -20,9 +20,11 @@ export const guard = { ...decisions, storageKey: (key) => decisions.storageKey(k
 
 export function initScriptPrefix(rules) {
   return (
-    `if ((() => {try {const e = ${documentEngine}; const url = location.href, securityOrigin = self.origin; const f = e.frameClass({url, securityOrigin}); ` +
-    `if (f.protected || f.sealed) return true; const domain = document.domain; if (!domain || domain === location.hostname) return false; ` +
-    `const protocol = e.inheriting(url) || location.protocol === 'blob:' ? new URL(securityOrigin).protocol : location.protocol; return e.url(protocol + '//' + domain); ` +
+    `if ((() => {try {const classify = (${documentClassifier}); const url = location.href, origin = self.origin; ` +
+    `if (classify(url).protected || (typeof origin === 'string' && !/^about:/i.test(origin) && classify(origin).protected)) return true; ` +
+    `const domain = document.domain; if (!domain || domain === location.hostname) return false; ` +
+    `const inherited = !url || (location.protocol === 'about:' && ${JSON.stringify(protectedRules.inheriting)}.includes('about:' + location.pathname.toLowerCase())); ` +
+    `const protocol = inherited || location.protocol === 'blob:' ? new URL(origin).protocol : location.protocol; return classify(protocol + '//' + domain).protected; ` +
     `} catch {throw ${JSON.stringify(failure)}}})()) throw ${JSON.stringify(rules.refusal)};\n`
   );
 }
@@ -64,22 +66,7 @@ export function sealedInfo(info, failedUrl) {
 
 export function sealedMetadata(method, result, failedUrl, failedRead) {
   if (!failedUrl && !failedRead) return result;
-  if (method === 'Page.getFrameTree') {
-    const frame = result.frameTree?.frame;
-    if (!frame) throw new Error(failure);
-    const unreachableUrl = failedUrl || frame.unreachableUrl;
-    return {
-      frameTree: {
-        frame: {
-          id: frame.id,
-          loaderId: frame.loaderId,
-          url: unreachableUrl ? 'chrome-error://chromewebdata/' : originOnly(frame.url),
-          securityOrigin: '',
-          ...(unreachableUrl ? { unreachableUrl: originOnly(unreachableUrl) } : {}),
-        },
-      },
-    };
-  }
+  if (protectedRules.documentLock.projectedTreeReads.includes(method)) throw new Error(failure);
   if (method === 'Page.getNavigationHistory') {
     const entry = result.entries?.[result.currentIndex];
     if (!entry) throw new Error(failure);

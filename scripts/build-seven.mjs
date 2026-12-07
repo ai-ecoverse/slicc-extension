@@ -3,7 +3,7 @@ import { copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildSync } from 'esbuild';
+import { classifierSource } from '@ai-ecoverse/slicc-browsers/classifier';
 import { isMain } from './is-main.mjs';
 import { stampPageVersion } from './page-version.mjs';
 
@@ -90,23 +90,6 @@ export function syncRules(path, seven, ci = process.env.CI) {
   writeFileSync(path, after);
 }
 
-function engineFactory(file) {
-  const { outputFiles } = buildSync({
-    stdin: {
-      contents: `export { engine } from '@ai-ecoverse/slicc-browsers/${file}';`,
-      resolveDir: root,
-    },
-    bundle: true,
-    write: false,
-    format: 'iife',
-    globalName: 'bundle',
-    minify: true,
-    legalComments: 'none',
-    target: 'esnext',
-  });
-  return `(() => {${outputFiles[0].text}return bundle.engine()})()`;
-}
-
 function main() {
   const seven = sevenOf(catalog);
   const manifestPath = join(ext, 'manifest.json');
@@ -135,18 +118,16 @@ function main() {
   }
   syncRules(join(ext, 'rules.json'), seven);
   rmSync(join(ext, 'seven.js'), { force: true });
-  const wasm = engineFactory('protected.mjs');
-  const js = engineFactory('protected-js.mjs');
-  const loader = `(() => {if (typeof WebAssembly !== 'undefined') {try {return ${wasm}} catch (e) {if (!(e instanceof WebAssembly.CompileError)) throw e;}} return ${js}})()`;
+  const classify = classifierSource(catalog);
   writeFileSync(
     join(ext, 'init-guard.js'),
-    `export const documentEngine = ${JSON.stringify(loader)};\n`
+    `const factory = () => (${classify});\nexport const documentClassifier = '(' + factory.toString() + ')()';\n`
   );
   const matcher = require.resolve('@ai-ecoverse/slicc-browsers/protected.mjs');
   for (const gate of ['seven-gate.js', 'seven-gate-main.js']) {
     writeFileSync(
       join(ext, gate),
-      `globalThis.__sliccSeven = {};\nglobalThis.__sliccSeven.allowed = (() => {try {return ${loader}.urlClass(location.href).role === 'seven'} catch {return false}})();\n`
+      `globalThis.__sliccSeven = {};\nglobalThis.__sliccSeven.allowed = (() => {try {return (${classify})(location.href).role === 'seven'} catch {return false}})();\n`
     );
   }
   stampPageVersion(ext, manifest.version);

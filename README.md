@@ -26,6 +26,8 @@ Successful `sliccExtension.frames(tabId)` calls return a URL-free placement snap
 
 A child frame is judged by its own document URL, reported security origin and failed URL. A new blank document can inherit its creator's protected origin, but a later ordinary document does not inherit a block from its parent. An opaque origin is not a protected origin. The extension probes an inheriting document for its own origin and rechecks its loader. No read attempted or a successful read of an empty origin is ordinary. A failed or timed-out origin probe with no other usable evidence refuses content commands until a successful read; it does not hold navigation, close or listing. Missing or stale placement or command-ownership evidence can still refuse a command. For a protected frame with visible children, the frame tree can retain an origin-only placeholder; its name, resources and identifiers are not included. These rules do not guarantee whole-page operations in a mixed frame tree. The DOM and runtime guards restrict whole-realm reads; this does not add a pixel filter to screenshots or PDF output.
 
+On an attached sealed root, parameterless `Page.getFrameTree` and `Page.getResourceTree` can return origin-only root metadata. Seven checks the root, loader and session independently before and after the read and publishes only the engine-projected reply. Resources on the sealed root are withheld; changed or unverified placement refuses the read.
+
 ## The SLICC tab and the side panel
 
 `extension/panel.js` (in the service worker) and `extension/sidepanel.js` (the panel page).
@@ -51,7 +53,7 @@ Seven's own sign-in popup opens on `about:blank#slicc-sign-in-<nonce>`, a nonce 
 
 At `document_start` on `https://*.sliccy.ai/*` the extension defines a frozen `globalThis.sliccExtension` in the page's own world.
 
-The service worker requires the engine’s `seven` role and a matching HTTPS origin. Document-start gates and client init scripts try the packaged WebAssembly engine first. When WebAssembly is unavailable or compilation is refused by CSP, they use the same release’s pure JavaScript engine. An engine error does not authorize the page or run the client script. `scripts/build-seven.mjs` also generates the Chrome manifest exclusions. For the labels in its `initiatorLabels` allowlist, it also writes them as the rule's `excludedInitiatorDomains` in `extension/rules.json`, so requests those hosts start are not lifted. In CI the build fails if the committed manifest or rules are out of date.
+The service worker requires the engine’s `seven` role and a matching HTTPS origin. The full guard engine stays in the service worker. Both Seven document-start gates and the synchronous check before client init scripts embed only the released URL classifier. It uses WebAssembly first and the matching JavaScript classifier when WebAssembly is unavailable or CSP refuses compilation. An engine error does not authorize the page or run the client script. `scripts/build-seven.mjs` also generates the Chrome manifest exclusions. For the labels in its `initiatorLabels` allowlist, it also writes them as the rule's `excludedInitiatorDomains` in `extension/rules.json`, so requests those hosts start are not lifted. In CI the build fails if the committed manifest or rules are out of date.
 
 ## PRE-1 origin protection
 

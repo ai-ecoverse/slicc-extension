@@ -363,7 +363,7 @@ for (const transport of transports) {
             assert.deepEqual([info?.url, info?.title], [origin, origin], JSON.stringify(info));
             const tree = reply(run, 'Page.getFrameTree');
             assert.equal(tree?.error, undefined, 'frame metadata answers');
-            assert.equal(tree?.result?.frameTree?.frame?.url, 'chrome-error://chromewebdata/');
+            assert.equal(tree?.result?.frameTree?.frame?.url, origin);
             assert.equal(tree?.result?.frameTree?.frame?.unreachableUrl, origin);
           }
         });
