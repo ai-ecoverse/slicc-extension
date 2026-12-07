@@ -43,6 +43,7 @@ export class PageLogs {
     this.Console = new Subscribers(this);
     this.count = 0;
     this.bytes = 0;
+    this.reads = 0;
   }
 
   reserve(params) {

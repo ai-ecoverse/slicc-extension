@@ -902,16 +902,86 @@ test('a stalled native log proof bounds pending entries, bytes and reads even af
     const flood = Array.from({ length: 100 }, (_, i) => emit(String(i)));
     await Promise.all([first, ...flood]);
     await emit('after timeout');
-    assert.equal(calls, 1);
+    assert.equal(calls, 2);
     assert.ok(!f.messages.some((e) => e.method === method));
   } finally {
     release.resolve();
   }
   await new Promise(setImmediate);
   await emit('x'.repeat(600000));
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   await emit('recovered');
-  assert.ok(logged(f, method, 'recovered'));
+  assert.equal(calls, 3);
+  assert.deepEqual(
+    f.messages.filter((e) => e.method === method).map((e) => e.params.message.text),
+    ['recovered']
+  );
+});
+
+test('a page log after an unanswered frame read is judged by the next answered read', {
+  timeout: 5000,
+}, async (t) => {
+  const f = await logPage(t);
+  const release = Promise.withResolvers();
+  let calls = 0;
+  f.onTree = async () => {
+    if (++calls === 1) await release.promise;
+  };
+  const method = 'Console.messageAdded';
+  const emit = (s) => f.emit(method, logs[method](s));
+  try {
+    await emit('unanswered');
+    assert.equal(logged(f, method, 'unanswered'), false);
+    await emit('answered');
+    assert.equal(calls, 2);
+  } finally {
+    release.resolve();
+  }
+  await new Promise(setImmediate);
+  assert.deepEqual(
+    f.messages.filter((e) => e.method === method).map((e) => e.params.message.text),
+    ['answered']
+  );
+});
+
+test('a late answer to an abandoned frame read admits nothing and frees its place', {
+  timeout: 8000,
+}, async (t) => {
+  const f = await logPage(t);
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  let calls = 0;
+  f.onTree = async () => {
+    const call = ++calls;
+    if (call === 1) await first.promise;
+    if (call === 2) {
+      entered.resolve();
+      await second.promise;
+    }
+  };
+  const method = 'Log.entryAdded';
+  const emit = (s) => f.emit(method, logs[method](s));
+  try {
+    await emit('abandoned');
+    const pending = emit('pending');
+    await entered.promise;
+    first.resolve();
+    await new Promise(setImmediate);
+    await pending;
+    assert.equal(calls, 2);
+    assert.ok(!f.messages.some((e) => e.method === method));
+    await emit('fresh');
+    assert.equal(calls, 3);
+  } finally {
+    first.resolve();
+    second.resolve();
+  }
+  await new Promise(setImmediate);
+  assert.deepEqual(
+    f.messages.filter((e) => e.method === method).map((e) => e.params.entry.text),
+    ['fresh']
+  );
 });
 
 test('a finite log burst retains at most 32 entries and resumes in order', {
