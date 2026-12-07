@@ -11,7 +11,7 @@ function event() {
   };
 }
 
-export async function backend() {
+export async function backend(open = listen) {
   const calls = [];
   const messages = [];
   const ordinary = 'https://ordinary.test/';
@@ -95,7 +95,7 @@ export async function backend() {
     postMessage: (message) => messages.push(message),
     disconnect: () => {},
   };
-  const connection = listen(port, '675', api);
+  const connection = open(port, '675', api);
   connection.handle({
     id: 1,
     method: 'Target.attachToTarget',

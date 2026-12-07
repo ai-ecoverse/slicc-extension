@@ -159,9 +159,59 @@ function nativeFailed(frame, errors) {
   return !errors && erroredFrame(frame) && errorUrlProtected(guard, frame.url);
 }
 
-function frameChanged(tab, originChanged = true) {
-  tab.frameEvents++;
-  if (originChanged) tab.originRevision++;
+const LEASE_MOVED = 'slicc: refused: frames revision moved';
+const NOT_DISPATCHED = 'not-dispatched';
+const WITHHELD = 'result-withheld';
+const LEASED = new Set([
+  'Page.captureScreenshot',
+  'Page.printToPDF',
+  'Page.captureSnapshot',
+  'Page.startScreencast',
+  'LayerTree.makeSnapshot',
+  'LayerTree.replaySnapshot',
+  'LayerTree.profileSnapshot',
+]);
+const CAST_KEEP = 256;
+let revisionClock = 0;
+
+function nextRevision() {
+  revisionClock = Math.max(revisionClock + 1, Date.now() * 1024);
+  return revisionClock;
+}
+
+function leasedMethod(method, params) {
+  return (
+    LEASED.has(method) ||
+    (method === 'HeadlessExperimental.beginFrame' && params.screenshot !== undefined)
+  );
+}
+
+function nativeKey(frames) {
+  if (!Array.isArray(frames) || !frames.length) return undefined;
+  return JSON.stringify(
+    frames
+      .map((frame) =>
+        JSON.stringify([
+          frame?.frameId,
+          frame?.parentFrameId,
+          frame?.documentId,
+          frame?.documentLifecycle ?? '',
+        ])
+      )
+      .sort()
+  );
+}
+
+function keep(set, value) {
+  set.add(value);
+  while (set.size > CAST_KEEP) set.delete(set.values().next().value);
+}
+
+class LeaseMoved extends Error {
+  constructor(stage) {
+    super(LEASE_MOVED);
+    this.stage = stage;
+  }
 }
 
 function anyProtected(text, options) {
@@ -274,12 +324,12 @@ function staleChild(info, revision) {
   return info.revision !== revision || (info.type === 'iframe' && info.logRevision === -1);
 }
 
-function retainTargetFrame(tab, id, type, judged) {
+function retainTargetFrame(tab, id, type, judged, changed) {
   if (type !== 'iframe' || !textOf(id) || !(judged?.protected || judged?.sealed)) return;
   if (!tab.logs.protectedTargets.has(id))
     tab.logs.protectedTargets.set(id, tab.frames.get(id) === true);
   tab.frames.set(id, true);
-  frameChanged(tab);
+  changed();
 }
 
 function releaseTargetFrame(tab, id) {
@@ -494,6 +544,7 @@ class Connection {
     };
     this.closed = false;
     this.frameTrees = new WeakMap();
+    this.castFrames = new WeakMap();
     this.debuggerGate = new DebuggerGate(this);
     this.chain = Promise.resolve();
     this.pending = Promise.resolve();
@@ -591,8 +642,12 @@ class Connection {
     return this.state.tabs.get(tabId);
   }
 
-  checkFrameWitness(tab, frames, revision) {
-    if (tab.frameEvents === revision) return;
+  checkFrameWitness(tab, frames, revision, framesRevision = tab.framesRevision) {
+    if (tab.frameEvents === revision) {
+      if (tab.framesRevision !== framesRevision)
+        throw new Error('slicc: refused: unsettled frame list');
+      return;
+    }
     if (
       !tab.worlds.foreign &&
       !tab.pendingFrames.size &&
@@ -618,6 +673,7 @@ class Connection {
     };
     if (this.closed || !Number.isSafeInteger(tabId) || !tab) refuse();
     const revision = tab.frameEvents;
+    const framesRevision = tab.framesRevision;
     const debuggerRevision = tab.debuggerRevision;
     const generation = tab.documents.frames.get(tab.mainFrameId)?.loaderId;
     const children = this.debuggerGate.childKey(tab);
@@ -719,13 +775,14 @@ class Connection {
       localFrames.length + remoteOwners.length !== frames.length
     )
       refuse();
-    this.checkFrameWitness(tab, frames, revision);
+    this.checkFrameWitness(tab, frames, revision, framesRevision);
     return {
       protectedFrameIds: this.placementProtection(tab, frames, tree.frameTree, childTrees, refuse),
       inheritedPlaced: this.inheritedPlaced(frames, tree.frameTree, childTrees),
       version: 1,
       rootDocumentId: root.documentId,
       revision,
+      framesRevision,
       rootFrameId: frame.id,
       rootLoaderId: frame.loaderId,
       frames,
@@ -856,7 +913,7 @@ class Connection {
     );
     return {
       version: 2,
-      revision: snapshot.revision,
+      revision: snapshot.framesRevision,
       ...(ordinary ? { rootFrameId: snapshot.rootFrameId } : {}),
       rootLoaderId: snapshot.rootLoaderId,
       frames: snapshot.frames.map((frame, index) => ({
@@ -995,6 +1052,7 @@ class Connection {
 
   forget(tabId) {
     void this.debuggerGate.drop(tabId);
+    this.debuggerGate.placements.delete(tabId);
     this.drop(tabId);
     const tab = this.tabState(tabId);
     if (tab) for (const sessionId of tab.sessions) this.state.sessions.delete(sessionId);
@@ -1437,6 +1495,13 @@ class Connection {
         paused: new Map(),
         epoch: 0,
         frameEvents: 0,
+        framesRevision: nextRevision(),
+        framesLease: undefined,
+        cast: undefined,
+        castHalting: 0,
+        lostCasts: new Map(),
+        retiredFrames: new Set(),
+        withheldSnapshots: new Set(),
         originRevision: 0,
         holdRevision: 0,
         workerRoot: 0,
@@ -1534,7 +1599,7 @@ class Connection {
       ? `${targetId}.${++this.state.counter}`
       : targetId;
     this.state.cut.delete(sessionId);
-    this.state.sessions.set(sessionId, { tabId, patterns: null, auth: false });
+    this.state.sessions.set(sessionId, { tabId, patterns: null, auth: false, losses: 0 });
     tab.sessions.add(sessionId);
     this.state.seen.add(tabId);
     this.post({
@@ -1573,6 +1638,8 @@ class Connection {
     if (!session) return {};
     const { tabId } = session;
     const tab = this.tabState(tabId);
+    if (tab?.cast?.lease && tab.cast.session === session) this.haltCast(tabId, tab, tab.cast);
+    tab?.lostCasts.delete(session);
     await this.debuggerGate.drop(tabId, sessionId);
     this.state.sessions.delete(sessionId);
     tab?.sessions.delete(sessionId);
@@ -2278,7 +2345,7 @@ class Connection {
     if (this.state.sessions.get(sessionId) !== expected) refusal();
   }
 
-  async sessionCommand(message, params) {
+  async sessionCommand(message, params, claim) {
     const { method, sessionId } = message;
     const session = this.sessionOf(sessionId);
     const { tabId } = session;
@@ -2325,8 +2392,7 @@ class Connection {
     await this.admit(tabId, tab, method, params, sessionId);
     this.inputGate(tab, method);
     this.requireSession(sessionId, session);
-    const forward = () =>
-      tab.wake.command(method, binding.params, (m, p) => this.send(tabId, m, p));
+    const forward = () => this.leasedCommand(tabId, tab, method, binding.params, sessionId, claim);
     let result =
       (await (method === 'Console.enable'
         ? tab.logs.Console.switch(sessionId, true, forward)
@@ -2406,12 +2472,12 @@ class Connection {
   pageSwitch(tab, method, params, sessionId) {
     if (method === 'Page.enable' || method === 'Page.disable') {
       if (method === 'Page.enable') tab.page.add(sessionId);
-      else tab.page.delete(sessionId);
+      else this.subscriptionLost(sessionId, tab.page.delete(sessionId));
       return true;
     }
     if (method !== 'Page.setLifecycleEventsEnabled') return false;
     if (params.enabled === true) tab.lifecycle.add(sessionId);
-    else tab.lifecycle.delete(sessionId);
+    else this.subscriptionLost(sessionId, tab.lifecycle.delete(sessionId));
     return true;
   }
 
@@ -2482,7 +2548,7 @@ class Connection {
 
   async runtimeSwitch(tabId, tab, method, sessionId, allowed = true) {
     if (method === 'Runtime.disable') {
-      tab.runtime.delete(sessionId);
+      this.subscriptionLost(sessionId, tab.runtime.delete(sessionId));
       return {};
     }
     if (tab.runtime.has(sessionId)) return {};
@@ -2497,7 +2563,7 @@ class Connection {
     return {};
   }
 
-  async dispatch(message) {
+  async dispatch(message, holder) {
     const params = bag(message.params);
     const outright = refusedOutright(message.method, params, message.sessionId);
     if (outright) throw new Error(outright);
@@ -2527,9 +2593,13 @@ class Connection {
           this.checkParams(message.method, params, this.tabState(tabId));
           return this.debuggerGate.command(tabId, message.sessionId, message.method, params);
         }
+        this.castReply(message, params);
+        this.withheldHandle(message, params);
+        if (holder) holder.claim = this.claimLease(message, params);
         return this.sessionCommand(
           message,
-          message.method === 'Runtime.addBinding' ? scopedBinding(params) : params
+          message.method === 'Runtime.addBinding' ? scopedBinding(params) : params,
+          holder?.claim
         );
     }
   }
@@ -2601,6 +2671,7 @@ class Connection {
   broadcast(tabId, method, params) {
     const tab = this.tabState(tabId);
     const runtime = method.startsWith('Runtime.');
+    if (method === 'Page.screencastFrame' && tab && this.castWithheld(tabId, tab, params)) return;
     tab?.worlds.learn(params);
     if (method.startsWith('DOM.') || runtime) tab?.documents.event(params, tab.mainFrameId);
     for (const sessionId of this.sessionsOf(tabId)) {
@@ -2836,7 +2907,7 @@ class Connection {
     const info = p.targetInfo ?? {};
     const judged = targetClass(info);
     if (method === 'Target.attachedToTarget' || method === 'Target.targetInfoChanged') {
-      retainTargetFrame(tab, info.targetId, info.type, judged);
+      retainTargetFrame(tab, info.targetId, info.type, judged, () => this.frameChanged(tabId, tab));
       if (info.type === 'iframe') tab.logs.frames++;
       tab?.debuggerChildren.add(child);
       tab?.debuggerChildInfo.set(child, {
@@ -2964,7 +3035,7 @@ class Connection {
     const frameId = textOf(ctx.auxData?.frameId);
     const isProtected = this.contextProtected(ctx, textOf(ctx.origin));
     if (isProtected && ctx.auxData?.isDefault && frameId) {
-      frameChanged(tab);
+      this.frameChanged(tabId, tab);
       tab.residual.delete(frameId);
     }
     if (isProtected && ctx.auxData?.isDefault && frameId && frameId === tab.mainFrameId) {
@@ -3117,7 +3188,8 @@ class Connection {
     const tab = this.tabState(tabId);
     if (tab && invalidates(method, params)) tab.epoch += 1;
     if (tab && ['Page.frameAttached', 'Page.frameDetached', 'Page.frameNavigated'].includes(method))
-      frameChanged(tab);
+      this.frameChanged(tabId, tab);
+    if (tab && this.childFrameMoved(tab, method, params)) this.framesMoved(tabId, tab);
     return tab;
   }
 
@@ -3211,6 +3283,7 @@ class Connection {
   }
 
   async routeEvent(tabId, tab, method, p) {
+    if (method === 'Page.screencastFrame') await this.castFrame(tabId, tab, p);
     if (this.projectFailedRead(tabId, tab, method, p)) return;
     if (['Network.loadingFinished', 'Network.loadingFailed'].includes(method)) {
       tab.networkStreams.end(textOf(p.requestId));
@@ -3740,7 +3813,7 @@ class Connection {
   onCommit(details) {
     const tab = this.tabState(details?.tabId);
     if (!tab) return;
-    frameChanged(tab);
+    this.frameChanged(details.tabId, tab);
     if (Number.isInteger(details.frameId) && details.frameId > 0) {
       this.debuggerGate.childCommit(details.tabId, details);
       return;
@@ -3908,7 +3981,7 @@ class Connection {
       targetInfo.targetId === target &&
       targetInfo.type === type &&
       targetClass(targetInfo);
-    retainTargetFrame(tab, target, type, judged);
+    retainTargetFrame(tab, target, type, judged, () => this.frameChanged(tabId, tab));
     const verifiedWorker =
       WORKERS.has(type) &&
       targetInfo?.targetId === target &&
@@ -3984,12 +4057,275 @@ class Connection {
     this.invalidateFrames(details, true);
   }
 
+  frameChanged(tabId, tab, originChanged = true) {
+    tab.frameEvents++;
+    if (!originChanged) return;
+    tab.originRevision++;
+    this.framesMoved(tabId, tab);
+  }
+
+  framesMoved(tabId, tab) {
+    tab.framesRevision = nextRevision();
+    if (tab.cast?.lease) this.loseCast(tabId, tab, tab.cast);
+  }
+
+  childFrameMoved(tab, method, params) {
+    if (method === 'Target.attachedToTarget') return params?.targetInfo?.type === 'iframe';
+    if (method !== 'Target.detachedFromTarget') return false;
+    const info = tab.debuggerChildInfo.get(textOf(params?.sessionId));
+    return !info || info.type === 'iframe';
+  }
+
+  issueLease(tabId, snapshot) {
+    const tab = this.tabState(tabId);
+    const key = nativeKey(snapshot.frames);
+    if (
+      key &&
+      tab &&
+      !this.closed &&
+      tab.framesRevision === snapshot.framesRevision &&
+      tab.documents.frames.get(tab.mainFrameId)?.loaderId === snapshot.rootLoaderId
+    ) {
+      if (tab.framesLease?.revision === tab.framesRevision && tab.framesLease.key !== key)
+        this.framesMoved(tabId, tab);
+      const sessions = new Map();
+      for (const sessionId of tab.sessions) {
+        const session = this.state.sessions.get(sessionId);
+        if (session) sessions.set(session, session.losses);
+      }
+      tab.framesLease = {
+        revision: tab.framesRevision,
+        loader: snapshot.rootLoaderId,
+        key,
+        sessions,
+      };
+      snapshot = { ...snapshot, framesRevision: tab.framesRevision };
+    }
+    return this.frameReply(snapshot);
+  }
+
+  claimLease(message, params) {
+    if (message.framesLease === undefined || !leasedMethod(message.method, params)) return;
+    const { sessionId } = message;
+    const session = this.sessionOf(sessionId);
+    const tab = this.tabState(session.tabId);
+    const claim = {
+      tabId: session.tabId,
+      tab,
+      sessionId,
+      session,
+      revision: message.framesLease?.framesRevision,
+      loader: message.framesLease?.rootLoaderId,
+    };
+    if (
+      !tab ||
+      !Number.isSafeInteger(claim.revision) ||
+      typeof claim.loader !== 'string' ||
+      !claim.loader ||
+      !this.leaseHolds(claim)
+    )
+      throw new LeaseMoved(NOT_DISPATCHED);
+    return claim;
+  }
+
+  leaseHolds({ tabId, tab, sessionId, session, revision, loader }) {
+    const issued = tab.framesLease;
+    return Boolean(
+      !this.closed &&
+        this.tabState(tabId) === tab &&
+        this.state.sessions.get(sessionId) === session &&
+        tab.sessions.has(sessionId) &&
+        tab.pageObserved &&
+        tab.framesRevision === revision &&
+        issued?.revision === revision &&
+        issued.loader === loader &&
+        issued.sessions.get(session) === session.losses &&
+        tab.documents.frames.get(tab.mainFrameId)?.loaderId === loader
+    );
+  }
+
+  async treeHolds(claim) {
+    if (!this.leaseHolds(claim)) return false;
+    const { tabId, tab } = claim;
+    const revision = tab.framesRevision;
+    const key = await bounded(
+      Promise.resolve().then(() => this.api.webNavigation?.getAllFrames?.({ tabId })),
+      2000,
+      'frames lease'
+    ).then(nativeKey, () => undefined);
+    if (!key) return false;
+    if (
+      this.tabState(tabId) === tab &&
+      tab.framesRevision === revision &&
+      tab.framesLease?.revision === revision &&
+      tab.framesLease.key !== key
+    )
+      this.framesMoved(tabId, tab);
+    return this.leaseHolds(claim);
+  }
+
+  async leasedCommand(tabId, tab, method, params, sessionId, claim) {
+    if (claim) await this.holdLease(claim, NOT_DISPATCHED);
+    const result =
+      (await tab.wake.command(method, params, (m, p) =>
+        this.forward(tabId, tab, m, p, sessionId, claim)
+      )) ?? {};
+    if (claim) {
+      claim.result = result;
+      await this.holdLease(claim, WITHHELD);
+    }
+    return result;
+  }
+
+  async holdLease(claim, stage) {
+    if (await this.treeHolds(claim)) return;
+    if (stage === WITHHELD) this.discard(claim);
+    throw new LeaseMoved(stage);
+  }
+
+  forward(tabId, tab, method, params, sessionId, claim) {
+    if (claim && !this.leaseHolds(claim)) throw new LeaseMoved(NOT_DISPATCHED);
+    if (method === 'Page.stopScreencast')
+      return this.send(tabId, method, params).then((result) => {
+        tab.cast = undefined;
+        return result;
+      });
+    if (method !== 'Page.startScreencast') return this.send(tabId, method, params);
+    const previous = tab.cast;
+    const cast = {
+      session: this.state.sessions.get(sessionId),
+      sessionId,
+      lease: claim,
+      frames: new Set(),
+      lost: false,
+      published: !claim,
+    };
+    if (claim) claim.cast = cast;
+    tab.cast = cast;
+    return this.send(tabId, method, params).then(
+      (result) => {
+        tab.lostCasts.delete(cast.session);
+        return result;
+      },
+      (error) => {
+        if (tab.cast === cast) tab.cast = previous;
+        if (claim) claim.cast = undefined;
+        throw error;
+      }
+    );
+  }
+
+  discard(claim) {
+    if (claim.discarded) return;
+    claim.discarded = true;
+    const { tabId, tab, result, cast } = claim;
+    if (cast) {
+      cast.lost = true;
+      for (const token of cast.frames) keep(tab.retiredFrames, token);
+      this.haltCast(tabId, tab, cast);
+    }
+    if (typeof result?.stream === 'string') {
+      this.state.streams.delete(result.stream);
+      void this.send(tabId, 'IO.close', { handle: result.stream }).catch(() => undefined);
+    }
+    if (typeof result?.snapshotId === 'string') {
+      keep(tab.withheldSnapshots, result.snapshotId);
+      void this.send(tabId, 'LayerTree.releaseSnapshot', { snapshotId: result.snapshotId }).catch(
+        () => undefined
+      );
+    }
+  }
+
+  loseCast(tabId, tab, cast) {
+    if (!cast.lease || cast.lost) return;
+    cast.lost = true;
+    for (const token of cast.frames) keep(tab.retiredFrames, token);
+    if (cast.published && this.state.sessions.get(cast.sessionId) === cast.session) {
+      tab.lostCasts.set(cast.session, cast);
+      if (!this.closed) {
+        try {
+          this.port.postMessage({
+            method: 'slicc.framesLeaseLost',
+            params: { sessionId: cast.sessionId },
+            sessionId: cast.sessionId,
+          });
+        } catch {}
+      }
+    }
+    this.haltCast(tabId, tab, cast);
+  }
+
+  haltCast(tabId, tab, cast) {
+    cast.lost = true;
+    if (tab.cast !== cast) return;
+    tab.cast = undefined;
+    tab.castHalting += 1;
+    void tab.wake
+      .halt((method, params) => this.send(tabId, method, params))
+      .finally(() => {
+        tab.castHalting -= 1;
+      });
+  }
+
+  async castFrame(tabId, tab, params) {
+    const cast = tab.cast ?? (tab.castHalting ? { lost: true } : null);
+    this.castFrames.set(params, cast);
+    if (cast?.lease && !cast.lost && !(await this.treeHolds(cast.lease)))
+      this.loseCast(tabId, tab, cast);
+  }
+
+  castWithheld(tabId, tab, params) {
+    const token = params?.sessionId;
+    const cast = this.castFrames.get(params);
+    if (tab.retiredFrames.has(token)) return true;
+    if (tab.castHalting || cast?.lost || (cast?.lease && cast !== tab.cast)) {
+      keep(tab.retiredFrames, token);
+      return true;
+    }
+    if (cast?.lease && !this.leaseHolds(cast.lease)) {
+      this.loseCast(tabId, tab, cast);
+      keep(tab.retiredFrames, token);
+      return true;
+    }
+    if (cast) keep(cast.frames, token);
+    return false;
+  }
+
+  castReply(message, params) {
+    const { method } = message;
+    if (method !== 'Page.screencastFrameAck' && method !== 'Page.stopScreencast') return;
+    const session = this.state.sessions.get(message.sessionId);
+    const tab = this.tabState(session?.tabId);
+    if (!tab) return;
+    const lost = tab.lostCasts.get(session);
+    const stale =
+      method === 'Page.screencastFrameAck'
+        ? tab.retiredFrames.has(params.sessionId) ||
+          (lost && !tab.cast?.frames.has(params.sessionId))
+        : lost;
+    if (!stale) return;
+    tab.lostCasts.delete(session);
+    throw new LeaseMoved(NOT_DISPATCHED);
+  }
+
+  withheldHandle(message, params) {
+    if (!message.method.startsWith('LayerTree.')) return;
+    const session = this.state.sessions.get(message.sessionId);
+    if (this.tabState(session?.tabId)?.withheldSnapshots.has(params.snapshotId))
+      throw new LeaseMoved(NOT_DISPATCHED);
+  }
+
+  subscriptionLost(sessionId, lost) {
+    const session = this.state.sessions.get(sessionId);
+    if (lost && session) session.losses += 1;
+  }
+
   invalidateFrames(details, originChanged) {
     for (const tabId of [details?.tabId, details?.replacedTabId]) {
       const tab = this.tabState(tabId);
       if (tab) {
         tab.epoch += 1;
-        frameChanged(tab, originChanged);
+        this.frameChanged(tabId, tab, originChanged);
       }
     }
   }
@@ -4055,10 +4391,23 @@ class Connection {
   }
 
   async run(message) {
+    const holder = {};
     try {
-      this.post({ id: message.id, result: await this.dispatch(message) }, message.method);
+      const result = await this.dispatch(message, holder);
+      const claim = holder.claim;
+      if (claim && (claim.cast?.lost || !this.leaseHolds(claim))) {
+        this.discard(claim);
+        throw new LeaseMoved(WITHHELD);
+      }
+      if (claim?.cast) claim.cast.published = true;
+      this.post({ id: message.id, result }, message.method);
     } catch (error) {
-      this.post({ id: message.id, error: String(error?.message ?? error) });
+      if (holder.claim?.cast && !holder.claim.cast.published) this.discard(holder.claim);
+      this.post({
+        id: message.id,
+        error: String(error?.message ?? error),
+        ...(error instanceof LeaseMoved ? { framesLeaseStage: error.stage } : {}),
+      });
     }
   }
 
@@ -4090,7 +4439,9 @@ class Connection {
       const task = this.frames(tabId, { errors: true })
         .then(
           (result) =>
-            this.port.postMessage({ privateFrames: { id, result: this.frameReply(result) } }),
+            this.port.postMessage({
+              privateFrames: { id, result: this.issueLease(tabId, result) },
+            }),
           () =>
             this.port.postMessage({
               privateFrames: { id, error: 'slicc: refused: unsettled frame list' },

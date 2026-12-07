@@ -14,6 +14,7 @@ export class Wake {
     this.awake = false;
     this.stopping = false;
     this.cast = false;
+    this.starts = 0;
     this.ours = [];
     this.waking = Promise.resolve();
     this.calm = Promise.resolve();
@@ -71,7 +72,10 @@ export class Wake {
   async casting(method, params, forward) {
     const starts = method.startsWith('Page.start');
     const before = this.cast;
-    if (starts) this.cast = true;
+    if (starts) {
+      this.cast = true;
+      this.starts += 1;
+    }
     while (this.count > 0) await this.calm;
     await this.resting;
     try {
@@ -82,6 +86,18 @@ export class Wake {
       if (starts) this.cast = before;
       throw error;
     }
+  }
+
+  halt(forward) {
+    const started = this.starts;
+    const halted = Promise.all([this.calm, this.resting])
+      .then(() => forward('Page.stopScreencast', {}))
+      .catch(() => undefined)
+      .then(() => {
+        if (this.starts === started) this.cast = false;
+      });
+    this.resting = halted;
+    return halted;
   }
 
   hides(method, params) {

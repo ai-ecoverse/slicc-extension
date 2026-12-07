@@ -12,13 +12,14 @@
   const listeners = new Set();
   const bodiless = new Set([101, 103, 204, 205, 304]);
   const modes = ['follow', 'error', 'manual'];
+  const stages = ['not-dispatched', 'result-withheld'];
   let next = 0;
 
   function deliver(message) {
     if (typeof message.id === 'number' && pending.has(message.id)) {
       const { resolve, reject } = pending.get(message.id);
       pending.delete(message.id);
-      if (message.error) reject(new Error(message.error));
+      if (message.error) reject(failure(message));
       else resolve(message.result ?? {});
       return;
     }
@@ -28,6 +29,13 @@
       return;
     }
     for (const listener of listeners) listener(message);
+  }
+
+  function failure(message) {
+    const error = new Error(message.error);
+    if (stages.includes(message.framesLeaseStage))
+      error.framesLeaseStage = message.framesLeaseStage;
+    return error;
   }
 
   port1.onmessage = ({ data }) => {
@@ -133,12 +141,20 @@
     });
   }
 
-  function send(method, params, sessionId) {
+  function send(method, params, sessionId, lease) {
     const id = ++next;
     const command = { id, method };
     if (params !== undefined) command.params = params;
     if (sessionId !== undefined) command.sessionId = sessionId;
     return new Promise((resolve, reject) => {
+      if (lease !== undefined) {
+        const framesRevision = lease?.framesRevision;
+        const rootLoaderId = lease?.rootLoaderId;
+        command.framesLease = {
+          framesRevision: typeof framesRevision === 'number' ? framesRevision : null,
+          rootLoaderId: typeof rootLoaderId === 'string' ? rootLoaderId : null,
+        };
+      }
       pending.set(id, { resolve, reject });
       port1.postMessage({ cdp: command });
     });
@@ -171,6 +187,7 @@
       signIn,
       frames,
       cdp: Object.freeze({
+        framesLease: 1,
         send,
         on(listener) {
           listeners.add(listener);
