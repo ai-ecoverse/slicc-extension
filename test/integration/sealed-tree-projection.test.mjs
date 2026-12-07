@@ -15,8 +15,8 @@ const root = {
 const safe = {
   id: 'root',
   loaderId: 'sealed',
-  url: origin,
-  securityOrigin: '',
+  url: 'chrome-error://chromewebdata/',
+  securityOrigin: '://',
   unreachableUrl: origin,
 };
 const child = {

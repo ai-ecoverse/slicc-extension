@@ -3,6 +3,9 @@ import { engine } from './protected.mjs';
 import { protectedRules } from './protected-rules.js';
 
 const core = engine();
+const sealedAllowed = protectedRules.sealedAllowed.filter(
+  (method) => !method.startsWith('Network.') || /\.(enable|disable)$/.test(method)
+);
 const failure = core.refusal('engine.failure');
 const decisions = Object.fromEntries(
   Object.entries(core).map(([name, decide]) => [
@@ -394,7 +397,7 @@ export function errorContentMethod(method, failedUrl, params) {
     return false;
   if (method === 'Fetch.enable' || method === 'Fetch.disable')
     return heldFailure({ unreachableUrl: failedUrl });
-  return method !== 'Page.getFrameTree' && !protectedRules.sealedAllowed.includes(method);
+  return method !== 'Page.getFrameTree' && !sealedAllowed.includes(method);
 }
 
 export function nativeRootProtected(rows) {

@@ -102,7 +102,7 @@ async function settled(chrome, sessionId, url, failed = false) {
 }
 
 function redacted(tree, protectedUrl) {
-  assert.equal(tree.frameTree?.frame?.url, new URL(protectedUrl).origin);
+  assert.equal(tree.frameTree?.frame?.url, errorPage);
   assert.equal(tree.frameTree.frame.unreachableUrl, new URL(protectedUrl).origin);
   const text = JSON.stringify(tree);
   assert.ok(!text.includes(marker), 'no fake id in metadata');

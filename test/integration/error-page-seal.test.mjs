@@ -297,7 +297,7 @@ async function cleanMessages(page, id) {
 function assertSealed(report) {
   if (report.frameTree) {
     assert.equal(report.frameTree.error, undefined, 'frame metadata answers');
-    assert.equal(report.frameTree.result?.frameTree?.frame?.url, origin, 'projected error origin');
+    assert.equal(report.frameTree.result?.frameTree?.frame?.url, errorPage, 'projected error page');
     const text = JSON.stringify(report.frameTree.result);
     assert.ok(!text.includes('/controller/'), 'no protected path');
     assert.ok(!text.includes('FAKE'), 'no fake id');

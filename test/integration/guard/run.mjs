@@ -14,6 +14,7 @@ import { copies } from '../copies.mjs';
 import { extId, fixtureId } from '../extension-page.mjs';
 import { certificate } from '../servers.mjs';
 import { traceBurst } from './burst.mjs';
+import { openCommandScopeReplay } from './command-scope.mjs';
 import {
   capabilities,
   carrier,
@@ -75,7 +76,12 @@ async function setUp() {
   spki = createHash('sha256')
     .update(createPublicKey(tls.cert).export({ type: 'spki', format: 'der' }))
     .digest('base64');
-  fixture = { ...(await fixtureServer({ tls })), connectPuppeteer };
+  fixture = {
+    ...(await fixtureServer({ tls })),
+    connectPuppeteer,
+    commandScopeTransport: 'seven',
+    openCommandScopeReplay,
+  };
 }
 
 async function tearDown() {
