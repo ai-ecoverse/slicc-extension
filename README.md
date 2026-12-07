@@ -45,6 +45,8 @@ The extension has no `externally_connectable`, so no web page, www included, get
 
 `sliccExtension.signIn({ clientId, scopes, imsEnvironment })` signs in to Adobe IMS with `chrome.identity.launchWebAuthFlow`.
 
+Seven's own sign-in popup opens on `about:blank#slicc-sign-in-<nonce>`, a nonce of 1 to 64 base64url characters. `sliccExtension.cdp` lists that page with this exact URL on every target path (`Target.getTargets`, `Target.getTargetInfo`, `Target.targetCreated`, `Target.targetInfoChanged` and `Target.attachedToTarget`), so seven can find the popup and keep it out of reach of automation. Every other inherited document is listed as plain `about:blank`, and once the popup navigates away it is listed by its new document.
+
 ## Handshake
 
 At `document_start` on `https://*.sliccy.ai/*` the extension defines a frozen `globalThis.sliccExtension` in the page's own world.
