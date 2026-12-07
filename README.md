@@ -26,6 +26,8 @@ Successful `sliccExtension.frames(tabId)` calls return a URL-free placement snap
 
 A child frame is judged by its own document URL, reported security origin and failed URL. A new blank document can inherit its creator's protected origin, but a later ordinary document does not inherit a block from its parent. An opaque origin is not a protected origin. The extension probes an inheriting document for its own origin and rechecks its loader. No read attempted or a successful read of an empty origin is ordinary. A failed or timed-out origin probe with no other usable evidence refuses content commands until a successful read; it does not hold navigation, close or listing. Missing or stale placement or command-ownership evidence can still refuse a command. For a protected frame with visible children, the frame tree can retain an origin-only placeholder; its name, resources and identifiers are not included. These rules do not guarantee whole-page operations in a mixed frame tree. The DOM and runtime guards restrict whole-realm reads; this does not add a pixel filter to screenshots or PDF output.
 
+On an attached sealed root, parameterless `Page.getFrameTree` and `Page.getResourceTree` can return origin-only root metadata. Seven checks the root, loader and session independently before and after the read and publishes only the engine-projected reply. Resources on the sealed root are withheld; changed or unverified placement refuses the read.
+
 ## The SLICC tab and the side panel
 
 `extension/panel.js` (in the service worker) and `extension/sidepanel.js` (the panel page).
@@ -45,7 +47,7 @@ The extension has no `externally_connectable`, so no web page, www included, get
 
 `sliccExtension.signIn({ clientId, scopes, imsEnvironment })` signs in to Adobe IMS with `chrome.identity.launchWebAuthFlow`.
 
-On an attached sealed root, parameterless `Page.getFrameTree` and `Page.getResourceTree` can return origin-only root metadata. Seven checks the root, loader and session independently before and after the read and publishes only the engine-projected reply. Resources on the sealed root are withheld; changed or unverified placement refuses the read.
+Seven's own sign-in popup opens on `about:blank#slicc-sign-in-<nonce>`, a nonce of 1 to 64 base64url characters. `sliccExtension.cdp` lists that page with this exact URL on every target path (`Target.getTargets`, `Target.getTargetInfo`, `Target.targetCreated`, `Target.targetInfoChanged` and `Target.attachedToTarget`), so seven can find the popup and keep it out of reach of automation. Every other inherited document is listed as plain `about:blank`, and once the popup navigates away it is listed by its new document.
 
 ## Handshake
 

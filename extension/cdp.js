@@ -122,6 +122,7 @@ import { Wake } from './wake.js';
 
 const prefix = initScriptPrefix(protectedRules);
 const ERROR_PAGE = 'chrome-error://chromewebdata/';
+const logReadLimit = 2;
 
 const BACKEND = { urlPattern: '*', resourceType: 'Document', requestStage: 'Request' };
 const FETCH_ANSWERS = new Set([
@@ -303,6 +304,10 @@ function relative(url) {
 function unfragmented(url) {
   const at = url.indexOf('#');
   return at < 0 ? url : url.slice(0, at);
+}
+
+function signInMarker(url) {
+  return /^about:blank#slicc-sign-in-[A-Za-z0-9_-]{1,64}$/.test(url);
 }
 
 function redactedUrl(url) {
@@ -1046,11 +1051,12 @@ class Connection {
     const unknown = inheritedDocument({ url });
     const hidden = unknown || shown !== url || urlProtected(guard, pending);
     const reported = shown || (urlProtected(guard, pending) ? redactedUrl(pending) : pending);
+    const marked = signInMarker(url) || (!url && signInMarker(pending));
     const out = {
       targetId: String(tab.id),
       type: 'page',
       title: hidden ? (reported === url ? '' : reported) : (tab.title ?? ''),
-      url: unknown && !urlProtected(guard, pending) ? 'about:blank' : reported,
+      url: unknown && !marked && !urlProtected(guard, pending) ? 'about:blank' : reported,
       attached: this.sessionsOf(tab.id).length > 0,
       canAccessOpener: false,
     };
@@ -3716,17 +3722,20 @@ class Connection {
   }
 
   async framesOrdinary(tabId, tab, missing) {
-    if (tab.logs.read) return false;
+    if (tab.logs.read || tab.logs.reads >= logReadLimit) return false;
     const revision = tab.originRevision;
     const targets = tab.logs.frames;
+    tab.logs.reads++;
     tab.logs.read = this.send(tabId, 'Page.getFrameTree', {}).finally(() => {
-      tab.logs.read = undefined;
+      tab.logs.reads--;
     });
     let tree;
     try {
       tree = await this.contentTree(tabId, tab.logs.read);
     } catch {
       return false;
+    } finally {
+      tab.logs.read = undefined;
     }
     if (
       tree.sealed ||

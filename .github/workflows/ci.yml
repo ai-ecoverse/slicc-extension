@@ -118,6 +118,8 @@ jobs:
         test/integration/shared-frames.test.mjs
         test/integration/shield.test.mjs
         test/integration/sign-in.test.mjs
+        test/integration/sign-in-marker.test.mjs
+        test/integration/sign-in-marker-chrome.test.mjs
         test/integration/signin-leak.test.mjs
         test/integration/unanswered-attach.test.mjs
         test/integration/upgrade.test.mjs
