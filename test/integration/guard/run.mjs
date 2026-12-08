@@ -161,15 +161,67 @@ async function browser(extra = []) {
   }
 
   const given = new Map();
+  const idKeys = new Set(['targetId', 'openerId']);
 
   function asGiven(value) {
     if (Array.isArray(value)) return value.map(asGiven);
     if (!value || typeof value !== 'object') return value;
     const out = {};
     for (const [key, item] of Object.entries(value)) {
-      out[key] = key === 'targetId' && given.has(item) ? given.get(item) : asGiven(item);
+      out[key] = idKeys.has(key) && given.has(item) ? given.get(item) : asGiven(item);
     }
     return out;
+  }
+
+  function tabIds(value, found = new Set()) {
+    if (Array.isArray(value)) for (const item of value) tabIds(item, found);
+    else if (value && typeof value === 'object')
+      for (const [key, item] of Object.entries(value)) {
+        if (idKeys.has(key) && typeof item === 'string' && /^\d+$/.test(item)) found.add(item);
+        else tabIds(item, found);
+      }
+    return found;
+  }
+
+  async function knownTarget(tabId) {
+    if (real.has(tabId)) return real.get(tabId);
+    const expression = `chrome.debugger.getTargets().then((list) => list.find((target) => target.tabId === ${Number(tabId)})?.id)`;
+    try {
+      const answer = await send(
+        cdp,
+        'Runtime.evaluate',
+        { expression, awaitPromise: true, returnByValue: true },
+        await workerSession(),
+        5000
+      );
+      const id = answer.exceptionDetails ? undefined : answer.result?.value;
+      if (typeof id === 'string' && id) real.set(tabId, id);
+      return id;
+    } catch {
+      worker = undefined;
+      return undefined;
+    }
+  }
+
+  function renamed(value) {
+    if (!value || typeof value !== 'object') return;
+    for (const [key, item] of Object.entries(value)) {
+      if (idKeys.has(key) && given.has(item)) value[key] = given.get(item);
+      else renamed(item);
+    }
+  }
+
+  const unmapped = (value) => [...tabIds(value)].filter((tabId) => !given.has(tabId));
+
+  async function settleIds(value) {
+    const missing = unmapped(value);
+    if (!missing.length) return value;
+    for (const tabId of missing) {
+      const id = await knownTarget(tabId);
+      if (typeof id === 'string' && id) given.set(tabId, id);
+    }
+    renamed(value);
+    return value;
   }
 
   async function tabOf(targetId) {
@@ -221,6 +273,8 @@ async function browser(extra = []) {
     const events = [];
     const messages = [];
     const listeners = new Set();
+    let arrived = Promise.resolve();
+    let waiting = 0;
     const off = cdp.on(({ method, params, sessionId: from }) => {
       if (method !== 'Runtime.bindingCalled' || from !== sessionId || params.name !== binding)
         return;
@@ -230,8 +284,23 @@ async function browser(extra = []) {
         return;
       }
       const event = asGiven(payload.event);
-      events.push(event);
-      for (const listener of listeners) listener(event);
+      const deliver = () => {
+        events.push(event);
+        for (const listener of listeners) listener(event);
+      };
+      if (!waiting && !unmapped(event).length) {
+        deliver();
+        return;
+      }
+      waiting++;
+      const next = arrived
+        .then(() => settleIds(event))
+        .catch(() => undefined)
+        .then(deliver)
+        .finally(() => {
+          waiting--;
+        });
+      arrived = next.catch(() => undefined);
     });
     let closing;
     const close = () => {
@@ -290,7 +359,8 @@ async function browser(extra = []) {
         if (method.startsWith('Input.') && session !== undefined)
           await call(['Page.bringToFront', {}, session]);
         const answer = await call([method, local, ...(session === undefined ? [] : [session])]);
-        if (answer.ok) return asGiven(answer.result);
+        await arrived;
+        if (answer.ok) return settleIds(asGiven(answer.result)).catch(() => asGiven(answer.result));
         const error = new Error(answer.message);
         error.cdp = cdpError(answer);
         throw error;
