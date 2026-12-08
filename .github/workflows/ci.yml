@@ -28,10 +28,12 @@ jobs:
       test-glob: test/integration/*.test.mjs
       test-model: select
       test-model-always: |
+        test/integration/background-screenshots.test.mjs
         test/integration/ci-concurrency.test.mjs
         test/integration/cws-live-retry.test.mjs
         test/integration/cws-publish.test.mjs
         test/integration/cws-verify.test.mjs
+        test/integration/foreground.test.mjs
         test/integration/guard-report.test.mjs
         test/integration/guard-seven-lagging.test.mjs
         test/integration/guard-seven-prompt.test.mjs

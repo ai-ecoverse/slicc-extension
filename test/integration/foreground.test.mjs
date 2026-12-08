@@ -6,7 +6,7 @@ import { extId } from './extension-page.mjs';
 
 let chrome;
 before(async () => {
-  chrome = await launch();
+  chrome = await launch({ realistic: true });
 });
 after(() => chrome?.close());
 
