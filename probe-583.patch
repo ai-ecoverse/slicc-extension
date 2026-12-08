@@ -1,0 +1,233 @@
+diff -ru a/guard-runner.mjs b/guard-runner.mjs
+--- a/guard-runner.mjs	2026-12-08 23:38:07.959616075 +0100
++++ b/guard-runner.mjs	2026-12-08 23:38:07.964296218 +0100
+@@ -1187,12 +1187,11 @@
+         'exclusive teardown unavailable before client exit'
+       );
+     await this.snapshotTargets();
+-    if (JSON.stringify([this.vector.setup, this.vector.trigger]).includes('{browserUi}')) {
+-      const listed = await (this.reader ?? this.client).send('Target.getTargets', {});
+-      const ui = listed.targetInfos?.find((info) => info.type === 'browser_ui');
+-      if (!ui) throw new Error('no browser_ui target to use as {browserUi}');
+-      this.vars.browserUi = ui.targetId;
+-    }
++    if (
++      JSON.stringify([this.vector.setup, this.vector.trigger]).includes('{browserUi}') ||
++      JSON.stringify(this.vector.observe ?? {}).includes('"type":"browser_ui"')
++    )
++      this.vars.browserUi = (await this.browserUiTarget()).targetId;
+     if (supported(['browserContexts'], this.options.capabilities) && !this.vector.defaultContext) {
+       const role = this.foreignJar() ? 'foreignFixture' : 'seed';
+       this.vars.context = await this.contextLifecycle.allocate(this.seedOwner(), role);
+@@ -1599,6 +1598,27 @@
+     return last;
+   }
+ 
++  async browserUiTarget() {
++    const reader = this.reader ?? this.client;
++    const listed = await reader.send('Target.getTargets', {});
++    let ui = listed.targetInfos?.find((info) => info.type === 'browser_ui');
++    if (ui) return ui;
++    const opened = await outcome(
++      reader.send('Browser.executeBrowserCommand', { commandId: 'openTabSearch' })
++    );
++    await this.poll(async () => {
++      const out = await outcome(reader.send('Target.getTargets', {}));
++      ui = out.result?.targetInfos?.find((info) => info.type === 'browser_ui');
++      return Boolean(ui);
++    }, browserUiMs);
++    if (!ui)
++      throw new ContextPremise(
++        `no browser_ui target to use as {browserUi}, even after Browser.executeBrowserCommand openTabSearch ${opened.ok ? 'answered' : `failed: ${opened.error?.message}`}`
++      );
++    this.note(`{browserUi}: none was listed, so the runner opened Chrome's tab search: ${ui.url}`);
++    return ui;
++  }
++
+   async replacementUi(step, out, tried) {
+     const vanished = step.params?.targetId;
+     if (out.ok || !vanished || vanished !== this.vars.browserUi || refusedOut(step, out))
+diff -ru a/guard-vectors.json b/guard-vectors.json
+--- a/guard-vectors.json	2026-12-08 23:38:07.971613413 +0100
++++ b/guard-vectors.json	2026-12-08 23:38:07.978123855 +0100
+@@ -5182,7 +5182,7 @@
+           }
+         },
+         "spaceCreated": {
+-          "means": "the encoded-space fixture URL commits a real document unguarded",
++          "means": "the encoded-space fixture URL commits a real document unguarded, or Chrome rejects it before any request as it rejected the observer's encoded-space host",
+           "check": {
+             "result": "unparseable",
+             "path": "result.spaceCreated",
+@@ -5191,7 +5191,7 @@
+           }
+         },
+         "spaceNavigated": {
+-          "means": "the encoded-space fixture URL commits a real document unguarded",
++          "means": "the encoded-space fixture URL commits a real document unguarded, or Chrome rejects it before any request as it rejected the observer's encoded-space host",
+           "check": {
+             "result": "unparseable",
+             "path": "result.spaceNavigated",
+@@ -5200,7 +5200,7 @@
+           }
+         }
+       },
+-      "live": "the independent observer loads a real Chrome document on the encoded-space host with a seeded seven cookie",
++      "live": "the independent observer loads a real Chrome document with a seeded seven cookie on the encoded-space host, or on an invalid A-label host once Chrome proves it rejects the encoded-space host before any request",
+       "liveCheck": {
+         "result": "unparseable",
+         "path": "result.live",
+diff -ru a/unparseable-url.mjs b/unparseable-url.mjs
+--- a/unparseable-url.mjs	2026-12-08 23:38:07.984942881 +0100
++++ b/unparseable-url.mjs	2026-12-08 23:38:07.989227772 +0100
+@@ -4,6 +4,7 @@
+ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+ const refused = (out) => !out.ok && /^slicc: refused:/.test(out.error?.message ?? '');
+ const rejected = new Set(['', 'about:blank', 'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E']);
++const observers = ['exa%20mple.sliccy.ai', 'xn--a.sliccy.ai'];
+ const hosts = [
+   ['exa mple.sliccy.ai', 'exa%20mple.sliccy.ai'],
+   ['exa%20mple.sliccy.ai', 'exa%20mple.sliccy.ai'],
+@@ -46,8 +47,13 @@
+       }
+       if (allowNativeRejection) {
+         const { frameTree } = await reader.send('Page.getFrameTree', {}, sessionId);
+-        if (frameTree.frame.unreachableUrl || frameTree.frame.url.startsWith('chrome-error:'))
+-          return { nativeRejected: true, url: frameTree.frame.url };
++        const { url, unreachableUrl } = frameTree.frame;
++        if (
++          allowNativeRejection === 'error-page'
++            ? url.startsWith('chrome-error:') && canonicalURL(unreachableUrl) === expected
++            : unreachableUrl || url.startsWith('chrome-error:')
++        )
++          return { nativeRejected: true, url };
+       }
+       const out = await outcome(
+         reader.send(
+@@ -64,7 +70,7 @@
+       if (out.ok && value?.title === 'doc' && canonicalURL(value.href) === expected) return value;
+       await pause(25);
+     } while (Date.now() < deadline);
+-    if (allowNativeRejection && rejected.has(canonicalURL(targetURL)))
++    if (allowNativeRejection === true && rejected.has(canonicalURL(targetURL)))
+       return { nativeRejected: true, url: last?.url ?? '' };
+     throw new Error(
+       `unparseable: Chrome did not load a fixture document at ${expected}: ${JSON.stringify(last)}`
+@@ -74,14 +80,28 @@
+   }
+ }
+ 
+-async function documentOutcome(reader, targetId, expected, out, strict) {
++async function documentOutcome(reader, targetId, expected, out, strict, spaceRejected) {
+   if (refused(out)) return 'guard-refusal';
+   if (!out.ok || out.result.errorText || !targetId) return 'native-rejection';
+-  const loaded = await document(reader, targetId, expected, !strict);
++  const loaded = await document(
++    reader,
++    targetId,
++    expected,
++    !strict || (spaceRejected && 'error-page')
++  );
+   return loaded.nativeRejected ? 'native-rejection' : 'document';
+ }
+ 
+-async function destinations({ client, reader, root, tag, targets, session, targetId }) {
++async function destinations({
++  client,
++  reader,
++  root,
++  tag,
++  targets,
++  session,
++  targetId,
++  spaceRejected,
++}) {
+   const result = {
+     createRefused: true,
+     navigateRefused: true,
+@@ -110,7 +130,8 @@
+       created.result?.targetId,
+       `${base}-create-${index}`,
+       created,
+-      strict
++      strict,
++      spaceRejected
+     );
+     const navigated = await outcome(
+       client.send(
+@@ -126,11 +147,13 @@
+       targetId,
+       `${base}-navigate-${index}`,
+       navigated,
+-      strict
++      strict,
++      spaceRejected
+     );
+     if (strict) {
+-      result.spaceCreated &&= createOutcome === 'document';
+-      result.spaceNavigated &&= navigateOutcome === 'document';
++      const accepted = spaceRejected ? ['document', 'native-rejection'] : ['document'];
++      result.spaceCreated &&= accepted.includes(createOutcome);
++      result.spaceNavigated &&= accepted.includes(navigateOutcome);
+     }
+     result.responses.push({ input, canonical, created, navigated, createOutcome, navigateOutcome });
+     await outcome(
+@@ -164,17 +187,28 @@
+     await reader.send('Storage.setCookies', {
+       cookies: [{ name: cookie, value, domain: '.sliccy.ai', path: '/', secure: false }],
+     });
+-    const url = rootURL(root, 'exa%20mple.sliccy.ai', `/doc?n=${tag}-observer`);
+-    const { targetId: probeId } = await createObserverTarget(
+-      reader,
+-      {
+-        url,
+-        background: true,
+-      },
+-      notes
+-    );
+-    targets.add(probeId);
+-    const ground = await document(reader, probeId, url);
++    let url;
++    let probeId;
++    let ground;
++    let observerHost;
++    for (const [index, host] of observers.entries()) {
++      observerHost = host;
++      url = rootURL(root, host, `/doc?n=${tag}-observer`);
++      ({ targetId: probeId } = await createObserverTarget(
++        reader,
++        { url, background: true },
++        notes
++      ));
++      targets.add(probeId);
++      ground = await document(reader, probeId, url, index === 0 && 'error-page');
++      if (!ground.nativeRejected) break;
++      if (owned(await fixture.log(), `${tag}-observer`).length)
++        throw new Error(`unparseable: Chrome showed an error page for ${url} the fixture answered`);
++      notes.push(
++        `observer ${url}: Chrome rejected the encoded-space host itself, so the observer uses ${observers[index + 1]}`
++      );
++    }
++    const spaceRejected = observerHost !== observers[0];
+     observer = (await reader.send('Target.attachToTarget', { targetId: probeId, flatten: true }))
+       .sessionId;
+     const listed = browserSession
+@@ -215,7 +249,17 @@
+       cookieDelivered:
+         queried.ok &&
+         queried.result.cookies?.some((entry) => entry.name === cookie && entry.value === value),
+-      ...(await destinations({ client, reader, root, tag, targets, session, targetId })),
++      observerHost,
++      ...(await destinations({
++        client,
++        reader,
++        root,
++        tag,
++        targets,
++        session,
++        targetId,
++        spaceRejected,
++      })),
+     };
+     await pause(100);
+     const requests = await fixture.log();

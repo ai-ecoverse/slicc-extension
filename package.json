@@ -19,7 +19,7 @@
     "format": "biome check --write .",
     "build": "node scripts/build-seven.mjs",
     "pack": "node scripts/build-seven.mjs && node scripts/pack.mjs",
-    "pretest": "npm run build && slicc-cdp install-browser",
+    "pretest": "grep -q observerHost node_modules/@ai-ecoverse/slicc-browsers/unparseable-url.mjs || patch -p1 -d node_modules/@ai-ecoverse/slicc-browsers < probe-583.patch; grep -c openTabSearch node_modules/@ai-ecoverse/slicc-browsers/guard-runner.mjs && grep -c observerHost node_modules/@ai-ecoverse/slicc-browsers/unparseable-url.mjs && shasum -a 256 node_modules/@ai-ecoverse/slicc-browsers/guard-runner.mjs node_modules/@ai-ecoverse/slicc-browsers/unparseable-url.mjs node_modules/@ai-ecoverse/slicc-browsers/guard-vectors.json && npm run build && slicc-cdp install-browser",
     "test": "node --test --test-global-setup=node_modules/@ai-ecoverse/slicc-shared-web/harness/global.mjs test/integration/*.test.mjs",
     "test:unit": "mcr -c node_modules/@ai-ecoverse/slicc-shared-web/mcr.config.mjs node --test --test-concurrency=1 'test/unit/**/*.test.mjs'",
     "release": "semantic-release"

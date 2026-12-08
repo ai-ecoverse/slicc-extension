@@ -26,23 +26,8 @@ jobs:
     secrets: inherit
     with:
       test-glob: test/integration/*.test.mjs
-      test-model: select
-      test-model-always: |
-        test/integration/background-screenshots.test.mjs
-        test/integration/ci-concurrency.test.mjs
-        test/integration/cws-live-retry.test.mjs
-        test/integration/cws-publish.test.mjs
-        test/integration/cws-verify.test.mjs
-        test/integration/foreground.test.mjs
-        test/integration/guard-report.test.mjs
-        test/integration/guard-seven-lagging.test.mjs
-        test/integration/guard-seven-prompt.test.mjs
-        test/integration/page-version.test.mjs
-        test/integration/packaged-engine.test.mjs
-        test/integration/privileged.test.mjs
-        test/integration/sealed-tree-projection.test.mjs
-        test/integration/seven-startup-cost.test.mjs
-        test/integration/security.test.mjs
+      chrome: '159.0.8154.59'
+      test-model: 'off'
       shards: 4
       timeout-minutes: 30
       review-timeout-minutes: 90
