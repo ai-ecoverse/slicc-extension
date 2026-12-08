@@ -87,6 +87,7 @@ export function capabilities(transport) {
     browserContexts: false,
     extensionWorld: true,
     discovery: transport === 'seven',
+    signInMarker: transport === 'seven',
     clientExit: true,
     siteIsolationOff: true,
     inboundDelay: true,
