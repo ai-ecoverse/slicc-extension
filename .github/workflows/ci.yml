@@ -38,6 +38,7 @@ jobs:
         test/integration/page-version.test.mjs
         test/integration/packaged-engine.test.mjs
         test/integration/privileged.test.mjs
+        test/integration/probe-tab-events.test.mjs
         test/integration/sealed-tree-projection.test.mjs
         test/integration/seven-startup-cost.test.mjs
         test/integration/security.test.mjs
