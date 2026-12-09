@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { listen } from '../../extension/cdp.js';
+
+const { neverForward } = JSON.parse(
+  await readFile(
+    new URL('../../node_modules/@ai-ecoverse/slicc-browsers/catalog.json', import.meta.url)
+  )
+).commandScope;
+const outOfScope = (method) =>
+  neverForward.some((entry) =>
+    entry.endsWith('.*') ? method.startsWith(entry.slice(0, -1)) : entry === method
+  );
 
 const SESSIONLESS = 'No tab attached for sessionId: (none). Attach to a target first.';
 const BROWSER_WIDE = "slicc: refused: browser-wide permissions would reach seven's origin";
@@ -161,6 +172,7 @@ function sessionless(transport, method, params) {
     typeof params.origin !== 'string'
   )
     return BROWSER_WIDE;
+  if (outOfScope(method)) return `slicc: refused: ${method} is not supported on this connection`;
   return SESSIONLESS;
 }
 
