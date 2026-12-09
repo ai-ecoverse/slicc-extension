@@ -455,6 +455,62 @@ export async function secondClient(transport, leg) {
   }
 }
 
+export async function stockScreens(transport) {
+  await setUp();
+  try {
+    const made = await clients(transport, { slot: 0, vector: {}, leg: 'guarded' });
+    try {
+      const { client } = made;
+      const { targetId } = await client.send('Target.createTarget', { url: 'about:blank' });
+      const heard = [];
+      const watched = {
+        transport: client.transport,
+        on: (listener) => client.on(listener),
+        async send(method, params, session) {
+          try {
+            const result = await client.send(method, params, session);
+            heard.push({ method, params, session, result });
+            return result;
+          } catch (error) {
+            heard.push({ method, params, session, error: String(error?.message ?? error) });
+            throw error;
+          }
+        },
+      };
+      const stock = await connectPuppeteer({ client: watched, targetId, leg: 'guarded' });
+      try {
+        let screens;
+        let failure;
+        try {
+          screens = await stock.screens();
+        } catch (error) {
+          failure = String(error?.message ?? error);
+        }
+        const page = heard.find(
+          (entry) => entry.method === 'Target.attachToTarget' && entry.session === undefined
+        )?.result?.sessionId;
+        const sent = heard
+          .filter((entry) => entry.method === 'Emulation.getScreenInfos')
+          .map(({ method, session, result, error }) => ({
+            method,
+            route:
+              session === undefined ? 'no session' : session === page ? 'page session' : 'other',
+            answer: error ?? `${result?.screenInfos?.length} screens`,
+          }));
+        const clean = await stock.clean();
+        console.log('stock-screens', JSON.stringify({ transport, sent, failure, clean }));
+        return { screens, failure, sent, clean };
+      } finally {
+        await stock.close();
+      }
+    } finally {
+      await made.close();
+    }
+  } finally {
+    await tearDown();
+  }
+}
+
 async function sweep(transport, variant) {
   const started = Date.now();
   let done = 0;

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { listen } from '../../extension/cdp.js';
-import { neverForward } from '../../extension/command-scope.js';
-import { neverForwardOf } from '../../scripts/build-seven.mjs';
+import { neverForward, admittedOnPageSessions as shipped } from '../../extension/command-scope.js';
+import { admittedOnPageSessions, neverForwardOf } from '../../scripts/build-seven.mjs';
 
 const catalog = JSON.parse(
   await readFile(
@@ -11,6 +11,8 @@ const catalog = JSON.parse(
   )
 );
 const listed = catalog.commandScope.neverForward;
+const ADMITTED = ['Emulation.getScreenInfos'];
+const refused = listed.filter((entry) => !ADMITTED.includes(entry));
 
 const MISSING = 'sliccNoSuchCommand';
 const DOMAIN_METHODS = {
@@ -50,7 +52,7 @@ function expand(entry) {
   return [...names].map((name) => `${domain}.${name}`);
 }
 
-const methods = [...new Set(listed.flatMap(expand))];
+const methods = [...new Set(refused.flatMap(expand))];
 
 const PARAMS = {
   'Extensions.loadUnpacked': { path: '/extension' },
@@ -88,7 +90,6 @@ const KEPT = new Map([
 const PAGE_WIDE = new Set([
   'BackgroundService.clearEvents',
   'Emulation.addScreen',
-  'Emulation.getScreenInfos',
   'Emulation.removeScreen',
   'Emulation.setPrimaryScreen',
   'Emulation.updateScreen',
@@ -315,7 +316,7 @@ function routes(live) {
   ];
 }
 
-test('every catalog neverForward entry is refused on every route and reaches nothing', async () => {
+test('every catalog neverForward entry but the page-session exception is refused on every route and reaches nothing', async () => {
   assert.ok(listed.length > 0);
   const live = await open();
   const reached = [];
@@ -380,11 +381,63 @@ test('ordinary neighbours of the listed commands behave as before on every route
   }
 });
 
-test('the shipped command scope is the pinned catalog list', () => {
-  assert.deepEqual(neverForward, listed);
-  assert.deepEqual(neverForwardOf(catalog), listed);
+test('Emulation.getScreenInfos reaches the debugger on page and tab sessions and stays refused without a session', async () => {
+  const live = await open();
+  try {
+    for (const [label, session, extra] of routes(live)) {
+      const tabId =
+        session === live.sessions.page ? 1 : session === live.sessions.nested ? 2 : undefined;
+      for (const method of ADMITTED) {
+        const before = live.sent.length;
+        const attachedBefore = live.attached.length;
+        const reply = await live.send(method, {}, session, extra);
+        if (session === undefined) {
+          assert.equal(
+            reply.error,
+            `slicc: refused: ${method} is not supported on this connection`,
+            `${label}: ${method}`
+          );
+          assert.equal(reply.result, undefined, `${label}: ${method}`);
+          assert.deepEqual(live.sent.slice(before), [], `${label}: ${method}`);
+          assert.deepEqual(live.attached.slice(attachedBefore), [], `${label}: ${method}`);
+          continue;
+        }
+        if (tabId === undefined) {
+          assert.equal(
+            reply.error,
+            `No tab attached for sessionId: ${session}. Attach to a target first.`,
+            `${label}: ${method}`
+          );
+          assert.deepEqual(live.sent.slice(before), [], `${label}: ${method}`);
+          continue;
+        }
+        assert.equal(reply.error, undefined, `${label}: ${method}`);
+        assert.deepEqual(reply.result, {}, `${label}: ${method}`);
+        assert.deepEqual(
+          live.sent.slice(before).filter((s) => s.method === method),
+          [{ tabId, sessionId: undefined, method, params: {} }],
+          `${label}: ${method}`
+        );
+      }
+    }
+  } finally {
+    live.close();
+  }
+});
+
+test('the shipped command scope is the pinned catalog list minus the one page-session exception', () => {
+  assert.deepEqual(admittedOnPageSessions, ADMITTED);
+  assert.deepEqual(shipped, ADMITTED);
+  assert.ok(refused.length > 0);
+  assert.deepEqual(neverForward, refused);
+  assert.deepEqual(neverForwardOf(catalog), refused);
+  for (const method of ADMITTED) assert.equal(neverForward.includes(method), false, method);
+  const absent = { commandScope: { neverForward: refused } };
+  assert.deepEqual(neverForwardOf(absent), refused);
+  const twice = { commandScope: { neverForward: [...listed, ...ADMITTED] } };
+  assert.deepEqual(neverForwardOf(twice), refused);
   const next = { commandScope: { neverForward: [...listed, 'Animation.enable', 'WebMCP.*'] } };
-  assert.deepEqual(neverForwardOf(next), [...listed, 'Animation.enable', 'WebMCP.*']);
+  assert.deepEqual(neverForwardOf(next), [...refused, 'Animation.enable', 'WebMCP.*']);
   for (const bad of [[], undefined, ['*'], ['Cast'], ['Cast.*.x'], ['cast.enable'], [7]]) {
     assert.throws(() => neverForwardOf({ commandScope: { neverForward: bad } }), /build-seven/);
   }

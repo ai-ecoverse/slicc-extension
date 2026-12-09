@@ -48,6 +48,8 @@ export function excludesOf(seven) {
 
 const SCOPE_ENTRY = /^[A-Z][A-Za-z]*\.(?:\*|[a-z][A-Za-z]*)$/;
 
+export const admittedOnPageSessions = ['Emulation.getScreenInfos'];
+
 export function neverForwardOf(catalog) {
   const list = catalog.commandScope?.neverForward;
   if (!Array.isArray(list) || list.length === 0) {
@@ -57,7 +59,7 @@ export function neverForwardOf(catalog) {
   if (bad !== undefined) {
     throw new Error(`build-seven: unexpected commandScope entry ${JSON.stringify(bad)}`);
   }
-  return [...new Set(list)];
+  return [...new Set(list)].filter((entry) => !admittedOnPageSessions.includes(entry));
 }
 
 export const initiatorLabels = ['lease-pilot'];
@@ -151,7 +153,7 @@ function main() {
   );
   writeFileSync(
     join(ext, 'command-scope.js'),
-    `export const neverForward = ${JSON.stringify(neverForwardOf(catalog))};\n`
+    `export const neverForward = ${JSON.stringify(neverForwardOf(catalog))};\nexport const admittedOnPageSessions = ${JSON.stringify(admittedOnPageSessions)};\n`
   );
   copyFileSync(matcher, join(ext, 'protected.mjs'));
   process.stdout.write(

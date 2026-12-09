@@ -38,6 +38,8 @@ async function act(op, value) {
     await page.goto(value, { timeout: 15000 });
   } else if (op === 'evaluate') {
     return page.evaluate(`(${value.source})(...${JSON.stringify(value.args)})`);
+  } else if (op === 'screens') {
+    return browser.screens();
   } else if (op === 'clean') {
     await turn();
     return errors;

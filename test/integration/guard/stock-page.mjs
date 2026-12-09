@@ -102,6 +102,7 @@ export async function connectPuppeteer({ client, targetId, leg }) {
         goto: (url) => call('goto', url),
         evaluate: (fn, ...args) => call('evaluate', { source: String(fn), args }),
       },
+      screens: () => call('screens'),
       clean: async () => {
         const errors = await call('clean');
         if (errors.length) console.log('stock-unhandled', JSON.stringify({ leg, errors }));
