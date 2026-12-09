@@ -350,6 +350,11 @@ test('a blocked hop tab recovers', { timeout: 27 * 60000 }, async (t) => {
   try {
     chrome = await launch({ prepare });
     const wrapped = await worker(chrome);
+    const ready = Date.now() + 15000;
+    while (!(await wrapped.evaluate('Boolean(globalThis.__probe)'))) {
+      assert.ok(Date.now() < ready, 'probe installed');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     console.log(`PROBE561 wrapped ${await wrapped.evaluate('globalThis.__probe.wrapped.join()')}`);
     await wrapped.close();
     for (let i = 0; Date.now() < budget; i++) {
