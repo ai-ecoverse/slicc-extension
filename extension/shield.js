@@ -1,3 +1,4 @@
+import { neverForward } from './command-scope.js';
 import { guard as engine, frameContentProtected, frameProtected } from './guard.js';
 
 export { initScriptPrefix } from './guard.js';
@@ -131,6 +132,15 @@ const CONTEXT_WIDE = new Set([
   'Storage.getTrustTokens',
 ]);
 
+const SCOPE_EXACT = new Set(neverForward.filter((entry) => !entry.endsWith('.*')));
+const SCOPE_DOMAINS = neverForward
+  .filter((entry) => entry.endsWith('.*'))
+  .map((entry) => entry.slice(0, -1));
+
+function outOfScope(method) {
+  return SCOPE_EXACT.has(method) || SCOPE_DOMAINS.some((domain) => method.startsWith(domain));
+}
+
 function pageRefused(method) {
   return (
     CONTEXT_WIDE.has(method) ||
@@ -153,6 +163,9 @@ export function refusedOutright(method, params, sessionId) {
   }
   if (typeof sessionId === 'string' && pageRefused(method)) {
     return `slicc: refused: ${method} is not supported on a page session`;
+  }
+  if (outOfScope(method)) {
+    return `slicc: refused: ${method} is not supported on this connection`;
   }
   return undefined;
 }

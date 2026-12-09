@@ -46,6 +46,20 @@ export function excludesOf(seven) {
   };
 }
 
+const SCOPE_ENTRY = /^[A-Z][A-Za-z]*\.(?:\*|[a-z][A-Za-z]*)$/;
+
+export function neverForwardOf(catalog) {
+  const list = catalog.commandScope?.neverForward;
+  if (!Array.isArray(list) || list.length === 0) {
+    throw new Error('build-seven: catalog commandScope.neverForward is missing');
+  }
+  const bad = list.find((entry) => typeof entry !== 'string' || !SCOPE_ENTRY.test(entry));
+  if (bad !== undefined) {
+    throw new Error(`build-seven: unexpected commandScope entry ${JSON.stringify(bad)}`);
+  }
+  return [...new Set(list)];
+}
+
 export const initiatorLabels = ['lease-pilot'];
 
 export function initiatorExcludesOf(seven, allowed = initiatorLabels) {
@@ -134,6 +148,10 @@ function main() {
   writeFileSync(
     join(ext, 'protected-rules.js'),
     `export const protectedRules = ${JSON.stringify({ ...catalog.protectedOrigins, refusal: catalog.refusals['surface.protected'], unparseableRefusal: catalog.refusals['url.invalid'], extensionFrames: { ...catalog.protectedOrigins.extensionFrames, shownRefusal: catalog.refusals['extension.shown'], presentRefusal: catalog.refusals['extension.present'] } })};\n`
+  );
+  writeFileSync(
+    join(ext, 'command-scope.js'),
+    `export const neverForward = ${JSON.stringify(neverForwardOf(catalog))};\n`
   );
   copyFileSync(matcher, join(ext, 'protected.mjs'));
   process.stdout.write(

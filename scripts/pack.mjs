@@ -34,7 +34,13 @@ cpSync(join(root, 'extension'), stage, {
   filter: (path) => !path.includes('_metadata') && !stale.has(basename(path)),
 });
 const files = readdirSync(stage, { recursive: true });
-for (const entry of ['guard.js', 'protected.mjs', 'init-guard.js', 'protected-rules.js']) {
+for (const entry of [
+  'guard.js',
+  'protected.mjs',
+  'init-guard.js',
+  'protected-rules.js',
+  'command-scope.js',
+]) {
   if (!files.includes(entry)) {
     rmSync(stage, { recursive: true, force: true });
     throw new Error(`pack: missing guard file ${entry}`);
