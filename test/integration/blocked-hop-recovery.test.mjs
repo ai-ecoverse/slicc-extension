@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { Worker } from 'node:worker_threads';
 import { CDPClient } from '@ai-ecoverse/slicc-cdp';
 import { PageSession } from '../../node_modules/@ai-ecoverse/slicc-cdp/src/page.js';
 import { launch } from './chrome.mjs';
 import { install } from './client.mjs';
 import { extId } from './extension-page.mjs';
+import { instrument } from './probe-561.mjs';
 
 const entries = {
   seven: 'https://seven.sliccy.ai/',
@@ -27,8 +29,49 @@ chrome.debugger.sendCommand = async (target, method, params) => {
     await new Promise((resolve) => { globalThis.__hopRelease = resolve; });
   }
   return hopSend(target, method, params);
-};\n${source}`
+};
+(${instrument})();\n${source}`
   );
+  const cdp = join(paths[0], 'cdp.js');
+  await appendFile(cdp, '\nglobalThis.__probeConnection = Connection;\n');
+}
+
+const results = [];
+const out = process.env.SLICC_TEST_JUNIT ? dirname(process.env.SLICC_TEST_JUNIT) : undefined;
+
+async function probed(t, chrome, site, transport, variant, ownClient, label) {
+  const sw = await worker(chrome);
+  try {
+    await sw.evaluate('globalThis.__probe.log.length = 0; true');
+    try {
+      await row(t, chrome, site, transport, variant, ownClient);
+      if (ownClient)
+        results.push({
+          label,
+          ok: true,
+          sig: JSON.parse(await sw.evaluate('JSON.stringify(globalThis.__probe.signature())')),
+        });
+    } catch (error) {
+      const message = String(error?.message ?? error);
+      const log = JSON.parse(await sw.evaluate('JSON.stringify(globalThis.__probe.log)'));
+      const sig = JSON.parse(await sw.evaluate('JSON.stringify(globalThis.__probe.signature())'));
+      results.push({ label, ok: false, error: message.slice(0, 200), sig });
+      console.log(`PROBE561 FAIL ${label} ${message.slice(0, 200)}`);
+      console.log(`PROBE561 SIG ${JSON.stringify(sig)}`);
+      console.log(`PROBE561 LOG ${JSON.stringify(log)}`);
+      if (out)
+        await writeFile(
+          join(
+            out,
+            `probe-561-${process.env.SLICC_TEST_SHARD}-${label.replace(/[^\w-]/g, '_')}.json`
+          ),
+          JSON.stringify({ label, message, sig, log }, null, 1)
+        );
+      throw error;
+    }
+  } finally {
+    await sw.close();
+  }
 }
 
 async function worker(chrome) {
@@ -298,24 +341,55 @@ async function row(t, chrome, site, transport, variant, ownClient = false) {
   }
 }
 
-test('a blocked hop tab recovers', { timeout: 180000 }, async (t) => {
+test('a blocked hop tab recovers', { timeout: 27 * 60000 }, async (t) => {
   process.env.SLICC_CDP_PORTS = '9300-9309';
+  const stress = Array.from(
+    { length: Number(globalThis.__probeStress ?? 0) },
+    () => new Worker('for (;;) {}', { eval: true })
+  );
   const site = await fixture();
   let chrome;
+  const budget = Date.now() + Number(process.env.PROBE_MINUTES ?? 20) * 60000;
   try {
     chrome = await launch({ prepare });
-    for (const transport of ['seven']) {
-      for (const variant of ['hop', 'redirect', 'direct', 'pending'])
-        await t.test(`${transport} ${variant}`, (t) => row(t, chrome, site, transport, variant));
-      await t.test(`${transport} package client`, (t) =>
-        row(t, chrome, site, transport, 'hop', true)
-      );
-      await t.test(`${transport} package client subscribed on the failed document`, (t) =>
-        row(t, chrome, site, transport, 'subscribed', true)
-      );
+    const wrapped = await worker(chrome);
+    console.log(`PROBE561 wrapped ${await wrapped.evaluate('globalThis.__probe.wrapped.join()')}`);
+    await wrapped.close();
+    for (let i = 0; Date.now() < budget; i++) {
+      for (const transport of ['seven']) {
+        for (const variant of ['hop', 'redirect', 'direct', 'pending'])
+          await t.test(`${i} ${transport} ${variant}`, (t) =>
+            probed(t, chrome, site, transport, variant, false, `${i}-${variant}`)
+          );
+        await t.test(`${i} ${transport} package client`, (t) =>
+          probed(t, chrome, site, transport, 'hop', true, `${i}-client`)
+        );
+        for (const n of [0, 1, 2])
+          await t.test(
+            `${i} ${transport} package client subscribed on the failed document ${n}`,
+            (t) => probed(t, chrome, site, transport, 'subscribed', true, `${i}-subscribed-${n}`)
+          );
+      }
     }
   } finally {
     await chrome?.close();
     await site.close();
+    await Promise.all(stress.map((thread) => thread.terminate()));
+    const failed = results.filter((result) => !result.ok);
+    const rows = results.filter((result) => result.label.includes('subscribed'));
+    const states = {};
+    for (const result of results) {
+      const key = `${result.label.replace(/^\d+-/, '')} ${result.ok ? 'ok' : 'FAIL'} ${JSON.stringify(result.sig?.order?.filter((token) => token.startsWith('dispatch:Runtime.evaluate:') && token.includes(':in:')))}`;
+      states[key] = (states[key] ?? 0) + 1;
+    }
+    console.log(
+      `PROBE561 SUMMARY stress=${stress.length} rows=${results.length} subscribed=${rows.length} failed=${failed.length} ${failed.map((result) => result.label).join(',')}`
+    );
+    console.log(`PROBE561 STATES ${JSON.stringify(states, null, 1)}`);
+    if (out)
+      await writeFile(
+        join(out, `probe-561-${process.env.SLICC_TEST_SHARD}-summary.json`),
+        JSON.stringify({ stress: stress.length, results }, null, 1)
+      );
   }
 });
