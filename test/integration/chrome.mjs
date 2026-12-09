@@ -23,7 +23,6 @@ export async function launch({
   plain = [],
   plainPorts = [80],
   hosts = [],
-  realistic = false,
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'slicc-extension-'));
   const copy = await copies(['extension/', 'test/integration/fixture-extension/']);
@@ -67,7 +66,6 @@ export async function launch({
     roots: [['/', 'test/integration/page/']],
     coverage: process.env.SLICC_COVERAGE ? undefined : [],
     extensions: copy.paths,
-    realistic,
     args: [
       pinned
         ? `--ignore-certificate-errors-spki-list=${spki(tls.cert)}`
