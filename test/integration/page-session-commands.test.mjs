@@ -136,7 +136,6 @@ const shared = [
   ['Storage.getPrivateVerificationTokens', {}],
   ['Network.enableDeviceBoundSessions', { enable: true }],
   ['Network.deleteDeviceBoundSession', { key: { site: 'https://ordinary.test', id: 'session-1' } }],
-  ['Emulation.getScreenInfos', {}],
   ['Emulation.addScreen', { left: 0, top: 0, width: 800, height: 600 }],
   ['Emulation.updateScreen', { screenId: '1', width: 640 }],
   ['Emulation.removeScreen', { screenId: '1' }],
@@ -394,6 +393,7 @@ for (const [transport, open] of transports) {
           ],
           ['Emulation.setUserAgentOverride', { userAgent: 'ordinary' }],
           ['Emulation.clearDeviceMetricsOverride', {}],
+          ['Emulation.getScreenInfos', {}],
         ]) {
           before = live.sent.length;
           const emulated = await live.send(method, params, session);
@@ -439,7 +439,7 @@ for (const [transport, open] of transports) {
   test(`${transport}: without a session, the same commands stay refused and send nothing to the debugger`, async () => {
     const live = await open();
     try {
-      for (const [method, params] of denied[transport]) {
+      for (const [method, params] of [...denied[transport], ['Emulation.getScreenInfos', {}]]) {
         const before = live.sent.length;
         const attachedBefore = live.attached.length;
         const reply = await live.send(method, params);
