@@ -4,11 +4,10 @@ import { launch } from './chrome.mjs';
 import { install } from './client.mjs';
 
 let chrome;
-let real;
 before(async () => {
   chrome = await launch();
 });
-after(() => Promise.all([chrome?.close(), real?.close()]));
+after(() => chrome?.close());
 
 const slicc = 'https://seven.sliccy.ai/';
 const ordinary = 'https://other.test';
@@ -17,8 +16,8 @@ const targets = { seven: 'https://seven.sliccy.ai', vault: 'https://vault.sliccy
 const extId = 'akjjllgokmbgpbdbmafpiefnhidlmbgf';
 const transports = ['seven'];
 
-async function client(t, transport = 'seven', browser = chrome) {
-  const page = await browser.visit(t, slicc);
+async function client(t, transport = 'seven') {
+  const page = await chrome.visit(t, slicc);
   await page.evaluate(install, transport, extId);
   return page;
 }
@@ -300,8 +299,7 @@ for (const transport of transports) {
     });
 
     test(`${transport} C4 whole tab: a blocked ${target} iframe keeps main-frame Runtime.evaluate and refuses screenshots and input of the tab`, async (t) => {
-      real ??= await launch({ realistic: true });
-      const page = await client(t, transport, real);
+      const page = await client(t, transport);
       const run = await page.evaluate(
         async ({ start, origin, refusal }) => {
           const probe = async (src, sealed) => {
