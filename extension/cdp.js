@@ -2197,7 +2197,9 @@ class Connection {
 
   async checkSetupLock(tabId, tab, method, params, raw, replying) {
     if (!tab?.setupLock || replying || !errorContentMethod(method, raw.url, params)) return;
+    const revision = tab.originRevision;
     await this.refreshSetupLock(tabId, tab);
+    await this.supersededSetupLock(tab, revision);
     if (tab.setupLock) refusal();
     if (tab.missedRealms && !tab.unlocking) await this.replayMissed(tabId, tab);
   }
@@ -2498,10 +2500,27 @@ class Connection {
     return sealedMetadata(method, opened, tab.sealedFailedUrl, tab.residual.has(tab.mainFrameId));
   }
 
-  async refreshSetupLock(tabId, tab, current, subscription = false) {
+  async supersededSetupLock(tab, revision) {
+    const deadline = performance.now() + 250;
+    let seen;
+    while (tab.setupLock && tab.originRevision === revision && performance.now() < deadline) {
+      const check = tab.setupCheck;
+      if (!check || check === seen || check.probe !== tab.setupProbe) return;
+      seen = check;
+      await check.result.catch(() => undefined);
+    }
+  }
+
+  refreshSetupLock(tabId, tab, current, subscription = false) {
     const revision = tab.originRevision;
     const probe = Symbol();
     tab.setupProbe = probe;
+    const result = this.probeSetupLock(tabId, tab, current, subscription, revision, probe);
+    tab.setupCheck = { probe, result };
+    return result;
+  }
+
+  async probeSetupLock(tabId, tab, current, subscription, revision, probe) {
     const raw = await readTab(this.api, tabId);
     if (
       subscription &&
