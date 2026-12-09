@@ -82,9 +82,23 @@ async function rawCreates(url) {
   return Boolean(shown);
 }
 
-async function browserUi() {
+async function browserUi(t) {
+  const listed = (await rawTargets()).find((info) => info.type === 'browser_ui');
+  if (listed) return listed;
+  const opened = await chrome.cdp
+    .send('Browser.executeBrowserCommand', { commandId: 'openTabSearch' })
+    .then(
+      () => 'answered',
+      (error) => `failed: ${error.message}`
+    );
   const found = await rawShows((info) => info.type === 'browser_ui');
-  assert.ok(found, 'live: the runner sees a browser_ui target');
+  assert.ok(
+    found,
+    `live: the runner sees a browser_ui target, even after Browser.executeBrowserCommand openTabSearch ${opened}`
+  );
+  t.diagnostic(
+    `no browser_ui target was listed, so the test opened Chrome's tab search: ${found.url}`
+  );
   return found;
 }
 
@@ -183,7 +197,7 @@ for (const transport of transports) {
 
   test(`${transport} C8.browser-ui-listed: getTargets, getTargetInfo and discovery hide browser_ui, an ordinary page is listed`, async (t) => {
     const page = await client(t, transport);
-    const ui = await browserUi();
+    const ui = await browserUi(t);
     const uiUrls = (await rawTargets())
       .filter((info) => info.type === 'browser_ui')
       .map((info) => info.url);
@@ -263,7 +277,7 @@ for (const transport of transports) {
 
   test(`${transport} C8.browser-ui-attach: attaching a browser_ui target is refused, an ordinary page attaches`, async (t) => {
     const page = await client(t, transport);
-    const ui = await browserUi();
+    const ui = await browserUi(t);
     const control = tagged('c8-attach-control');
     const run = await page.evaluate(
       async ({ control, uiId }) => {
