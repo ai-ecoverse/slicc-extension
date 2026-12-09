@@ -1,4 +1,4 @@
-import { admittedOnPageSessions, neverForward } from './command-scope.js';
+import { neverForward } from './command-scope.js';
 import { guard as engine, frameContentProtected, frameProtected } from './guard.js';
 
 export { initScriptPrefix } from './guard.js';
@@ -136,14 +136,8 @@ const SCOPE_DOMAINS = neverForward
   .filter((entry) => entry.endsWith('.*'))
   .map((entry) => entry.slice(0, -1));
 
-const PAGE_SESSION_ONLY = new Set(admittedOnPageSessions);
-
-function outOfScope(method, sessionId) {
-  return (
-    SCOPE_EXACT.has(method) ||
-    SCOPE_DOMAINS.some((domain) => method.startsWith(domain)) ||
-    (typeof sessionId !== 'string' && PAGE_SESSION_ONLY.has(method))
-  );
+function outOfScope(method) {
+  return SCOPE_EXACT.has(method) || SCOPE_DOMAINS.some((domain) => method.startsWith(domain));
 }
 
 function pageRefused(method) {
@@ -169,7 +163,7 @@ export function refusedOutright(method, params, sessionId) {
   if (typeof sessionId === 'string' && pageRefused(method)) {
     return `slicc: refused: ${method} is not supported on a page session`;
   }
-  if (outOfScope(method, sessionId)) {
+  if (outOfScope(method)) {
     return `slicc: refused: ${method} is not supported on this connection`;
   }
   return undefined;
