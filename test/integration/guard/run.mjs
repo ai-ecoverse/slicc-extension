@@ -262,6 +262,7 @@ async function browser(extra = []) {
   const heard = [];
   cdp.on((message) => heard.push(JSON.stringify(message)));
   const observer = {
+    ws: `ws://guard-observer/${chrome.pid}`,
     messages: heard,
     async send(method, params = {}, sessionId) {
       const tab = typeof params.targetId === 'string' && /^\d+$/.test(params.targetId);
