@@ -11,6 +11,7 @@ if (typeof URL.canParse !== 'function') {
 
 import { DebuggerGate, debuggerDomain, FrameWitnessMoved } from './debugger.js';
 import {
+  childFramesProtected,
   confirmRecovery,
   errorContentMethod,
   errorDocuments,
@@ -24,6 +25,8 @@ import {
   matchingFailure,
   nativeRootProtected,
   needsSetupHistory,
+  networkResets,
+  networkSetting,
   orderedSetupEvent,
   originContentMethod,
   releaseSetupEvent,
@@ -1508,6 +1511,7 @@ class Connection {
         hops: new Map(),
         reroutes: new Map(),
         paused: new Map(),
+        settings: new Set(),
         epoch: 0,
         frameEvents: 0,
         framesRevision: nextRevision(),
@@ -2434,7 +2438,42 @@ class Connection {
     const tab = this.tabState(tabId);
     if (lockSetup(method)) return this.subscribe(tabId, tab, method, params, sessionId, session);
     if (treeRead(method)) return this.treeCommand(message, params, tabId, tab);
+    if (networkSetting(method, params))
+      return this.settingCommand(message, params, tabId, tab, session, claim);
     return this.ordinarySessionCommand(message, params, tabId, tab, session, claim);
+  }
+
+  async localProtected(tabId) {
+    const tree = await bounded(
+      this.send(tabId, 'Page.getFrameTree', {}),
+      2000,
+      'local frames'
+    ).catch(() => unsettled());
+    if (!tree?.frameTree?.frame) unsettled();
+    return childFramesProtected(tree.frameTree);
+  }
+
+  resetSettings(tabId, tab) {
+    for (const method of tab.settings)
+      void this.send(tabId, method, networkResets[method]).catch(() => undefined);
+    tab.settings.clear();
+  }
+
+  async recheckSettings(tabId, tab, frame) {
+    if (frame?.parentId) {
+      if (frameProtected(frame)) this.resetSettings(tabId, tab);
+      return;
+    }
+    if (await this.localProtected(tabId).catch(() => true)) this.resetSettings(tabId, tab);
+  }
+
+  async settingCommand(message, params, tabId, tab, session, claim) {
+    if (await this.localProtected(tabId)) refusal();
+    tab.settings.add(message.method);
+    const result = await this.ordinarySessionCommand(message, params, tabId, tab, session, claim);
+    if (!(await this.localProtected(tabId))) return result;
+    this.resetSettings(tabId, tab);
+    refusal();
   }
 
   async ordinarySessionCommand(message, params, tabId, tab, session, claim) {
@@ -3304,6 +3343,8 @@ class Connection {
     if (typeof source?.sessionId === 'string') return;
     if (!tab) return;
     const input = params ?? {};
+    if (method === 'Page.frameNavigated' && tab.settings.size)
+      await this.recheckSettings(tabId, tab, input.frame);
     const frame = method === 'Page.frameNavigated' && input.frame;
     if (frame?.id) tab.residual.delete(frame.id);
     if (frame?.id && needsOrigin(frame)) await this.onInheritingCommit(tabId, tab, input);
