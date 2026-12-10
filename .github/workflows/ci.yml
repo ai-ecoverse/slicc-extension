@@ -26,7 +26,8 @@ jobs:
     secrets: inherit
     with:
       test-glob: test/integration/*.test.mjs
-      test-model: select
+      test-model: 'off'
+      chrome: '159.0.8154.59'
       test-model-always: |
         test/integration/background-screenshots.test.mjs
         test/integration/ci-concurrency.test.mjs
