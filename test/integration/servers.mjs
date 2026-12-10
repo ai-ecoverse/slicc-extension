@@ -5,6 +5,7 @@ import { createServer as createPlainServer } from 'node:http';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { extId } from './extension-page.mjs';
+import { workerPages } from './worker-pages.mjs';
 
 export function certificate(dir) {
   const key = join(dir, 'key.pem');
@@ -135,6 +136,7 @@ export async function pages(tls) {
   const frames = await readFile(new URL('page/frames.html', import.meta.url));
   const seen = [];
   const refusedLoads = new Map();
+  const workers = workerPages();
   const handle = (request, response) => {
     const { pathname, searchParams } = new URL(request.url, 'https://vault.sliccy.ai');
     seen.push({
@@ -142,6 +144,7 @@ export async function pages(tls) {
       path: pathname,
       search: searchParams.toString(),
     });
+    if (workers.handle(request, response, pathname, searchParams, seen.at(-1).host)) return;
     if (probes(response, pathname, searchParams)) return;
     if (seven(request, response, pathname, searchParams)) return;
     if (pathname === '/strict-csp')
@@ -440,6 +443,7 @@ export async function pages(tls) {
     close: () => Promise.all([server.close(), plain.close()]),
     seen,
     refusedLoads,
+    workers,
   };
 }
 

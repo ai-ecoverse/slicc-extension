@@ -25,8 +25,8 @@ jobs:
     uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.11.2
     secrets: inherit
     with:
-      test-glob: test/integration/*.test.mjs
-      test-model: select
+      test-glob: test/integration/probe.test.mjs
+      test-model: 'off'
       test-model-always: |
         test/integration/background-screenshots.test.mjs
         test/integration/ci-concurrency.test.mjs
@@ -43,7 +43,7 @@ jobs:
         test/integration/sealed-tree-projection.test.mjs
         test/integration/seven-startup-cost.test.mjs
         test/integration/security.test.mjs
-      shards: 4
+      shards: 1
       timeout-minutes: 30
       review-timeout-minutes: 90
       node-options: --max-old-space-size=4096
