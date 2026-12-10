@@ -35,14 +35,15 @@ const summary = `(() => {
   return JSON.stringify(out.map((e) => {
     const p = JSON.parse(e.text);
     const hits = [...new Set(e.text.match(/Q7[0-9a-f]{12}/g) ?? [])];
-    const tokens = [...'UVAPLB'].filter((c) => hits.some((m) => e.text.includes(c + m))).join('') || (hits.length ? 'raw' : '');
+    const tokens = [...new Set([...e.text.matchAll(/(.)Q7[0-9a-f]{12}/g)].map((x) => x[1]))].sort().join('');
     return {
       where: e.session ? 'child ' + (kinds.get(e.session) ?? '?') : 'root',
       method: e.method,
       type: p?.type ?? p?.resourceType ?? p?.targetInfo?.type ?? p?.entry?.source ?? '',
       frame: p?.frameId ? frames.get(p.frameId) ?? 'unknown ' + p.frameId : '',
       worker: p?.entry?.workerId ?? '',
-      url: String(p?.request?.url ?? p?.response?.url ?? p?.targetInfo?.url ?? p?.frame?.url ?? '').slice(0, 120),
+      url: String(p?.request?.url ?? p?.response?.url ?? p?.targetInfo?.url ?? p?.frame?.url ?? p?.entry?.url ?? '').slice(0, 120),
+      parent: p?.targetInfo?.parentFrameId ? frames.get(p.targetInfo.parentFrameId) ?? 'unknown' : '',
       hits,
       tokens,
     };
@@ -74,59 +75,62 @@ async function worker(chrome) {
   };
 }
 
-const frame = (host, p, k = '', frames = [], oac = false) =>
-  `https://${host}/wt/frame?p=${p}${k ? `&k=${k}` : ''}${frames.map((f) => `&f=${encodeURIComponent(f)}`).join('')}${oac ? '&oac=1' : ''}`;
+const frame = (host, p, o = {}) => {
+  const q = new URLSearchParams({ p });
+  for (const [key, value] of Object.entries(o)) {
+    if (key === 'f') for (const src of value) q.append('f', src);
+    else if (value !== undefined) q.set(key, String(value));
+  }
+  return `https://${host}/wt/frame?${q}`;
+};
 
 const vault = 'vault.sliccy.ai';
+const echo = 'echo.sliccy.ai';
 const placements = [
-  ['oop-dedicated', true, (p) => frame('ordinary.test', `${p}t`, '', [frame(vault, p, 'd')])],
-  ['same-dedicated', true, (p) => frame('echo.sliccy.ai', `${p}t`, '', [frame(vault, p, 'd')])],
   [
-    'same-dedicated-oac',
+    'same-script',
     true,
-    (p) => frame('echo.sliccy.ai', `${p}t`, '', [frame(vault, p, 'd', [], true)], true),
+    (p, dl) => frame(echo, `${p}t`, { f: [frame(vault, p, { k: 'd', g: 1, dl })] }),
   ],
   [
-    'nested-oop',
+    'same-blob',
     true,
-    (p) =>
-      frame('ordinary.test', `${p}t`, '', [
-        frame('other.test', `${p}m`, '', [frame(vault, p, 'd')]),
-      ]),
+    (p, dl) => frame(echo, `${p}t`, { f: [frame(vault, p, { k: 'b', g: 1, dl })] }),
   ],
   [
-    'nested-same',
+    'same-srcdoc-script',
     true,
-    (p) =>
-      frame('echo.sliccy.ai', `${p}t`, '', [
-        frame('echo.sliccy.ai', `${p}m`, '', [frame(vault, p, 'd')]),
-      ]),
+    (p, dl) => frame(echo, `${p}t`, { f: [frame(vault, p, { sd: 'd', g: 1, dl })] }),
   ],
   [
-    'nested-mixed',
+    'same-srcdoc-blob',
     true,
-    (p) =>
-      frame('echo.sliccy.ai', `${p}t`, '', [
-        frame('other.test', `${p}m`, '', [frame(vault, p, 'd')]),
-      ]),
+    (p, dl) => frame(echo, `${p}t`, { f: [frame(vault, p, { sd: 'b', g: 1, dl })] }),
   ],
-  ['same-blob', true, (p) => frame('echo.sliccy.ai', `${p}t`, '', [frame(vault, p, 'b')])],
-  ['same-data', true, (p) => frame('echo.sliccy.ai', `${p}t`, '', [frame(vault, p, 'u')])],
-  ['same-shared', true, (p) => frame('echo.sliccy.ai', `${p}t`, '', [frame(vault, p, 's')])],
-  ['oop-shared', true, (p) => frame('ordinary.test', `${p}t`, '', [frame(vault, p, 's')])],
-  ['same-service', true, (p) => frame('echo.sliccy.ai', `${p}t`, '', [frame(vault, p, 'w')])],
-  ['oop-service', true, (p) => frame('ordinary.test', `${p}t`, '', [frame(vault, p, 'w')])],
-  ['ctl-top', false, (p) => frame('ordinary.test', p, 'd')],
-  ['ctl-echo-top', false, (p) => frame('echo.sliccy.ai', p, 'd')],
-  ['ctl-oop', false, (p) => frame('ordinary.test', `${p}t`, '', [frame('other.test', p, 'd')])],
   [
-    'ctl-same',
+    'same-frame-only',
+    true,
+    (p, dl) => frame(echo, `${p}t`, { f: [frame(vault, p, { g: 1, dl })] }),
+  ],
+  [
+    'oop-script',
+    true,
+    (p, dl) => frame('ordinary.test', `${p}t`, { f: [frame(vault, p, { k: 'd', g: 1, dl })] }),
+  ],
+  [
+    'oop-blob',
+    true,
+    (p, dl) => frame('ordinary.test', `${p}t`, { f: [frame(vault, p, { k: 'b', g: 1, dl })] }),
+  ],
+  ['ctl-script', false, (p, dl) => frame('ordinary.test', p, { k: 'd', g: 1, dl })],
+  ['ctl-blob', false, (p, dl) => frame('ordinary.test', p, { k: 'b', g: 1, dl })],
+  ['ctl-srcdoc', false, (p, dl) => frame('ordinary.test', p, { sd: 'b', g: 1, dl })],
+  [
+    'ctl-echo-srcdoc',
     false,
-    (p) => frame('echo.sliccy.ai', `${p}t`, '', [frame('lease-pilot.sliccy.ai', p, 'd')]),
+    (p, dl) =>
+      frame(echo, `${p}t`, { f: [frame('lease-pilot.sliccy.ai', p, { sd: 'd', g: 1, dl })] }),
   ],
-  ['ctl-blob', false, (p) => frame('ordinary.test', p, 'b')],
-  ['ctl-shared', false, (p) => frame('ordinary.test', p, 's')],
-  ['ctl-service', false, (p) => frame('ordinary.test', p, 'w')],
 ];
 
 async function guarded(args) {
@@ -224,6 +228,16 @@ async function guarded(args) {
         },
         sessionId
       );
+      const listed = await call('Target.getTargets', {});
+      const others = [];
+      for (const info of listed.result?.targetInfos ?? []) {
+        if (info.type === 'page') continue;
+        const tried = await call('Target.attachToTarget', {
+          targetId: info.targetId,
+          flatten: true,
+        });
+        others.push(`${info.type} ${String(info.url).slice(0, 60)} ${tried.error ?? 'attached'}`);
+      }
       const ids = new Set();
       for (const text of h.messages.slice(start)) {
         try {
@@ -247,8 +261,9 @@ async function guarded(args) {
       const scan = (kind, text) => {
         const hits = [...new Set(text.match(/Q7[0-9a-f]{12}/g) ?? [])];
         if (!hits.length) return;
-        const tokens =
-          [...'UVAPLB'].filter((c) => hits.some((m) => text.includes(c + m))).join('') || 'raw';
+        const tokens = [...new Set([...text.matchAll(/(.)Q7[0-9a-f]{12}/g)].map((x) => x[1]))]
+          .sort()
+          .join('');
         const at = text.indexOf(hits[0]);
         found.push({ kind, hits, tokens, snippet: text.slice(Math.max(0, at - 240), at + 80) });
       };
@@ -269,6 +284,7 @@ async function guarded(args) {
         total: h.messages.length - start,
         ids: ids.size,
         where: where.result?.result?.value ?? where.error,
+        others,
         methods,
         setup,
         found: found.slice(0, 60),
@@ -288,8 +304,9 @@ async function observe(chrome, url, p, wait) {
   const note = (type, method, text) => {
     const hits = [...new Set(text.match(/Q7[0-9a-f]{12}/g) ?? [])];
     if (!hits.length) return;
-    const tokens =
-      [...'UVAPLB'].filter((c) => hits.some((m) => text.includes(c + m))).join('') || 'raw';
+    const tokens = [...new Set([...text.matchAll(/(.)Q7[0-9a-f]{12}/g)].map((x) => x[1]))]
+      .sort()
+      .join('');
     const key = `${type}|${method}|${tokens}|${hits.join(',')}`;
     seen[key] = (seen[key] ?? 0) + 1;
   };
@@ -360,6 +377,7 @@ function group(rows) {
       row.worker ? 'worker' : '',
       row.tokens,
       row.hits.join(','),
+      /^Target\.|^Log\./.test(row.method) ? `url=${row.url.slice(0, 80)} parent=${row.parent}` : '',
     ].join(' | ');
     out[key] = (out[key] ?? 0) + 1;
   }
@@ -388,17 +406,17 @@ test('probe', { timeout: 1500000 }, async (t) => {
     report.version = (await chrome.cdp.send('Browser.getVersion')).product;
     let serial = 0;
     for (const [name, guardedPlacement, build] of placements) {
-      for (const order of ['before', 'after']) {
+      for (const order of ['before', 'late', 'after']) {
         const p = `${name}${order[0]}${++serial}`;
-        const url = build(p);
+        const url = build(p, order === 'late' ? 7000 : 0);
         const run = { name, order, protected: guardedPlacement, p };
         try {
           await sw('globalThis.__wtRaw.splice(0).length');
           const hitsBefore = chrome.site.workers.hits.length;
           run.client = await page.within(180000, guarded, {
             url,
-            before: order === 'before',
-            wait: 6000,
+            before: order !== 'after',
+            wait: order === 'late' ? 11000 : 6000,
           });
           run.mark = chrome.site.workers.marks.get(p) ?? '';
           run.raw = group(JSON.parse(await sw(summary)));
