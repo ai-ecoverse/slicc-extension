@@ -703,3 +703,34 @@ test('error page admission', { timeout: 300000 }, async (t) => {
     await chrome.close();
   }
 });
+
+test('probe 600 fixed embed', { timeout: 900000 }, async (t) => {
+  process.env.SLICC_CDP_PORTS = '9300-9309';
+  const chrome = await launch({ prepare: prepareExtension });
+  const tally = {};
+  try {
+    const first = await chrome.visit(t, entries.seven);
+    await first.evaluate(install, 'seven', extId);
+    for (let i = 0; i < 150; i++) {
+      const failedUrl = `${origin}/controller/FAKEprobe${i}`;
+      const tab = await rawTab(chrome);
+      try {
+        await navigate(chrome, tab, `${ordinary}?n=probe-${i}`);
+        const started = Date.now();
+        const outcome = await embed(chrome, tab, failedUrl).then(
+          () => 'settled',
+          (error) => error.message
+        );
+        tally[outcome] = (tally[outcome] ?? 0) + 1;
+        tally.slowestMs = Math.max(tally.slowestMs ?? 0, Date.now() - started);
+      } finally {
+        await chrome.cdp
+          .send('Target.closeTarget', { targetId: tab.targetId })
+          .catch(() => undefined);
+      }
+    }
+  } finally {
+    t.diagnostic(`PROBE600 fixed ${JSON.stringify(tally)}`);
+    await chrome.close();
+  }
+});
