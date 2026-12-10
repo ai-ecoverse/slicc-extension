@@ -49,6 +49,48 @@ export function frameProtected(frame, contextOrigin) {
 
 export const frameAccessProtected = frameProtected;
 
+const quietNetwork = { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+export const networkResets = {
+  'Network.emulateNetworkConditions': quietNetwork,
+  'Network.overrideNetworkState': quietNetwork,
+  'Network.emulateNetworkConditionsByRule': { offline: false, matchedNetworkConditions: [] },
+};
+
+function clearing(value, reset) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(([key, item]) => Object.hasOwn(reset, key) && item === reset[key])
+  );
+}
+
+export function networkSetting(method, params) {
+  if (!Object.hasOwn(networkResets, method)) return false;
+  if (method !== 'Network.emulateNetworkConditionsByRule')
+    return !clearing(params, networkResets[method]);
+  const { matchedNetworkConditions: rules, ...rest } = params ?? {};
+  return !(
+    clearing(rest, { offline: false, emulateOfflineServiceWorker: false }) &&
+    Array.isArray(rules) &&
+    rules.every(
+      (rule) =>
+        typeof rule?.urlPattern === 'string' &&
+        clearing(rule, { ...quietNetwork, urlPattern: rule.urlPattern })
+    )
+  );
+}
+
+export function childFramesProtected(tree) {
+  const pending = Array.isArray(tree?.childFrames) ? [...tree.childFrames] : [];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (node?.frame && frameProtected(node.frame)) return true;
+    if (Array.isArray(node?.childFrames)) pending.push(...node.childFrames);
+  }
+  return false;
+}
+
 export function frameContentProtected(frame) {
   const { protected: hidden, sealed } = classifyFrame(frame);
   return hidden || sealed || heldFailure(frame);
