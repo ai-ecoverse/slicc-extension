@@ -369,13 +369,22 @@ async function recover(chrome, page, tab, client, failedUrl, mainError, hopUrl) 
 }
 
 async function embed(chrome, tab, failedUrl) {
-  await chrome.cdp.send(
+  await until(async () => {
+    const { result } = await chrome.cdp.send(
+      'Runtime.evaluate',
+      { expression: 'document.body !== null', returnByValue: true },
+      tab.sessionId
+    );
+    return result.value;
+  });
+  const inserted = await chrome.cdp.send(
     'Runtime.evaluate',
     {
       expression: `document.body.appendChild(Object.assign(document.createElement('iframe'), {src:${JSON.stringify(failedUrl)}}))`,
     },
     tab.sessionId
   );
+  assert.equal(inserted.exceptionDetails, undefined, 'iframe inserted');
   const child = await until(async () => {
     const { targetInfos } = await chrome.cdp.send('Target.getTargets');
     return targetInfos.find((info) => info.type === 'iframe' && info.url === failedUrl);
