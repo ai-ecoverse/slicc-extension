@@ -31,12 +31,31 @@ import { armInbound, inboundDelay, workerEval } from './inbound.mjs';
 import { checksSubscriptions, nativeEnables } from './native-enables.mjs';
 import { connectPuppeteer } from './stock-page.mjs';
 
-const set = JSON.parse(
+const full = JSON.parse(
   await readFile(
     new URL('../../../node_modules/@ai-ecoverse/slicc-browsers/guard-vectors.json', import.meta.url)
   )
 );
-const parallel = Number(process.env.GUARD_PARALLEL ?? 4);
+const probed = new Set(
+  ['dedicated', 'shared', 'framed'].flatMap((kind) => [
+    `C3.protected-worker-${kind}.listed`,
+    `C3.protected-worker-${kind}.discovered`,
+  ])
+);
+const set = { ...full, vectors: full.vectors.filter((vector) => probed.has(vector.id)) };
+const parallel = 1;
+const observers = [];
+const kinds = (infos) => {
+  const out = {};
+  for (const info of infos ?? []) out[info.type] = (out[info.type] ?? 0) + 1;
+  return out;
+};
+const discovered = (events) =>
+  kinds(
+    (events ?? [])
+      .filter((e) => e.method === 'Target.targetCreated' || e.method === 'Target.targetInfoChanged')
+      .map((e) => e.params?.targetInfo ?? {})
+  );
 const sha =
   process.env.GUARD_SHA ?? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const hosts = [
@@ -414,6 +433,7 @@ async function clients(transport, metadata, record) {
   const shared = (metadata.vector.requires ?? []).includes('siteIsolationOff');
   const fresh = metadata.leg !== 'guarded' && cachesAuth(metadata.vector);
   const own = await pooled(slot, fresh, shared);
+  observers[slot] = own.observer;
   if (metadata.leg === 'guarded') await live[slot]?.();
   const made = await own.guarded(transport);
   live[slot] = made.close;
@@ -516,6 +536,38 @@ async function sweep(transport, variant) {
   let done = 0;
   const tally = {};
   const native = new Map();
+  const seen = [];
+  const probe = (entry) => {
+    if (!entry.calls) return carrier(tally, entry);
+    const worker = entry.calls.spawn?.result?.workerTargetId;
+    const infos = entry.calls.targets?.result?.targetInfos;
+    const fact = {
+      side: entry.side,
+      spawn: entry.calls.spawn?.ok
+        ? {
+            exists: entry.calls.spawn.result?.exists,
+            type: entry.calls.spawn.result?.type,
+            haveWorkerId: Boolean(worker),
+          }
+        : entry.calls.spawn?.error?.message,
+      listed: infos ? kinds(infos) : undefined,
+      listedWorkerId: infos ? infos.some((info) => info.targetId === worker) : undefined,
+      discoverAck: entry.calls.discover ? entry.calls.discover.ok : undefined,
+      discovered: entry.calls.discover ? discovered(entry.events) : undefined,
+      discoveredWorkerId: entry.calls.discover
+        ? entry.events.some((e) => e.params?.targetInfo?.targetId === worker)
+        : undefined,
+    };
+    if (entry.side === 'guarded' && observers[0])
+      fact.raw = observers[0]
+        .send('Target.getTargets')
+        .then(({ targetInfos }) => ({
+          kinds: kinds(targetInfos),
+          workerId: targetInfos.some((info) => info.targetId === worker),
+        }))
+        .catch((error) => String(error?.message ?? error));
+    seen.push(fact);
+  };
   const record = (fact) => {
     const key = JSON.stringify(fact);
     if (!native.has(key)) {
@@ -532,9 +584,25 @@ async function sweep(transport, variant) {
     fixture,
     rowTimeoutMs: 180000,
     parallel,
-    debug: (entry) => carrier(tally, entry),
-    log(row) {
+    debug: probe,
+    async log(row) {
       done += 1;
+      const facts = seen.splice(0);
+      for (const fact of facts) if (fact.raw) fact.raw = await fact.raw;
+      console.log(
+        'probe-row',
+        JSON.stringify({
+          transport,
+          variant,
+          id: row.id,
+          target: row.target,
+          legs: `${row.control}/${row.guarded}/${row.live}`,
+          observations: row.observations,
+          incomplete: row.incomplete,
+          errors: row.errors,
+          facts,
+        })
+      );
       const verdict = `${row.control}/${row.guarded}/${row.live}`;
       const why =
         verdict === 'pass/pass/pass' ? '' : ` ${row.why ?? ''} ${(row.errors ?? []).join(' | ')}`;

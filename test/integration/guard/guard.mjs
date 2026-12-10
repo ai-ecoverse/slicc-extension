@@ -83,7 +83,7 @@ export function capabilities(transport) {
     closeProtected: false,
     originReadFault: false,
     stockPuppeteer: true,
-    browserSession: false,
+    browserSession: true,
     browserContexts: false,
     extensionWorld: true,
     discovery: transport === 'seven',
