@@ -28,7 +28,7 @@
     "@ai-ecoverse/slicc-browsers": "1.74.0",
     "@ai-ecoverse/slicc-cdp": "2.15.12",
     "@ai-ecoverse/slicc-shared-web": "3.11.2",
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.10",
     "@semantic-release/exec": "7.1.0",
     "esbuild": "0.28.2",
     "guard-baseline": "npm:@ai-ecoverse/slicc-browsers@1.50.0",
