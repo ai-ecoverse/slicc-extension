@@ -180,12 +180,41 @@
     });
   }
 
+  function framebuster(url, { scope = 'tab' } = {}) {
+    const id = ++next;
+    let ended;
+    const closed = new Promise((resolve) => {
+      ended = resolve;
+    });
+    const close = () => {
+      if (open.has(id)) port1.postMessage({ id, framebuster: { close: true } });
+      return closed;
+    };
+    return new Promise((resolve, reject) => {
+      let opened = false;
+      open.set(id, ({ framebuster: message }) => {
+        if (!message) return;
+        if (typeof message.src === 'string' && !opened) {
+          opened = true;
+          resolve(Object.freeze({ src: message.src, closed, close }));
+          return;
+        }
+        if (!message.closed) return;
+        open.delete(id);
+        ended();
+        if (!opened) reject(new Error(message.error ?? 'slicc-extension: the framebuster closed'));
+      });
+      port1.postMessage({ id, framebuster: { open: { url: String(url), scope } } });
+    });
+  }
+
   Object.defineProperty(globalThis, 'sliccExtension', {
     value: Object.freeze({
       version: seven.version,
       fetch: relayFetch,
       signIn,
       frames,
+      framebuster: Object.freeze({ version: 1, open: framebuster }),
       cdp: Object.freeze({
         framesLease: 1,
         send,

@@ -124,6 +124,33 @@ function probes(response, pathname, searchParams) {
   return false;
 }
 
+const framebusterPolicies = {
+  open: {},
+  deny: { 'x-frame-options': 'DENY' },
+  none: { 'content-security-policy': "frame-ancestors 'none'; script-src 'nonce-n'" },
+  kept: { 'x-frame-options': 'DENY', 'content-security-policy': "script-src 'nonce-n'" },
+  split: { 'content-security-policy': ["script-src 'nonce-n'", "FRAME-ANCESTORS 'none'"] },
+};
+
+function framebusterFixture(response, pathname, searchParams) {
+  if (pathname === '/framebuster-nest') {
+    const src = JSON.stringify(searchParams.get('src') ?? '/');
+    return html(
+      response,
+      `<!doctype html><title>nest</title><script>addEventListener('message', ({ data }) => parent.postMessage(data, '*'));</script><iframe src=${src}></iframe>`
+    );
+  }
+  const name = /^\/framebuster\/(\w+)$/.exec(pathname)?.[1];
+  const policy = framebusterPolicies[name];
+  if (!policy) return false;
+  const report = `parent.postMessage({ framebuster: ${JSON.stringify(name)}, href: location.href, unsafe: globalThis.__unsafe === true }, '*');`;
+  return html(
+    response,
+    `<!doctype html><title>${name}</title><script>globalThis.__unsafe = true;</script><script nonce="n">${report}</script><p>${name}</p>`,
+    policy
+  );
+}
+
 const onePixel = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==',
   'base64'
@@ -145,6 +172,7 @@ export async function pages(tls) {
       search: searchParams.toString(),
     });
     if (workers.handle(request, response, pathname, searchParams, seen.at(-1).host)) return;
+    if (framebusterFixture(response, pathname, searchParams)) return;
     if (probes(response, pathname, searchParams)) return;
     if (seven(request, response, pathname, searchParams)) return;
     if (pathname === '/strict-csp')
