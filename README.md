@@ -1,6 +1,6 @@
 # slicc-extension
 
-Chrome MV3 extension for SLICC 7 (seven), the SLICC pages on `*.sliccy.ai`. It lifts CORS, relays fetch requests, signs in to Adobe IMS, proxies the Chrome debugger, keeps one SLICC tab on `https://www.sliccy.ai/7/` and shows seven in its side panel. It always uses seven and never opens SLICC 6 (six).
+Chrome MV3 extension for SLICC 7 (seven), the SLICC pages on `*.sliccy.ai`. It lifts CORS, relays fetch requests, signs in to Adobe IMS, proxies the Chrome debugger, lifts framing for framebuster frames, keeps one SLICC tab on `https://www.sliccy.ai/7/` and shows seven in its side panel. It always uses seven and never opens SLICC 6 (six).
 
 ## Seven — CORS lifting and relay
 
@@ -52,6 +52,17 @@ The extension has no `externally_connectable`, so no web page, www included, get
 `sliccExtension.signIn({ clientId, scopes, imsEnvironment })` signs in to Adobe IMS with `chrome.identity.launchWebAuthFlow`.
 
 Seven's own sign-in popup opens on `about:blank#slicc-sign-in-<nonce>`, a nonce of 1 to 64 base64url characters. `sliccExtension.cdp` lists that page with this exact URL on every target path (`Target.getTargets`, `Target.getTargetInfo`, `Target.targetCreated`, `Target.targetInfoChanged` and `Target.attachedToTarget`), so seven can find the popup and keep it out of reach of automation. Every other inherited document is listed as plain `about:blank`, and once the popup navigates away it is listed by its new document.
+
+## Framebuster frames
+
+`sliccExtension.framebuster.open(url, { scope })` lets a seven page show a page that refuses framing in one iframe, for `<slicc-framebuster>` (ai-ecoverse/slicc-webcomponents#108, issue #607). It resolves with a frozen `{ src, closed, close }`: set `src` as that iframe's `src`; `close()` removes the rule and resolves `closed`, which also resolves when the page that asked unloads or the service worker connection drops. `sliccExtension.framebuster.version` is `1`.
+
+- **Marker.** `src` is `url` with `:~:slicc-framebuster=<uuid>` added as a fragment directive (after `&` when the URL already has one). Chrome strips the fragment directive before the framed page runs, so the page sees its own URL and fragment and never its token. A cross-origin redirect keeps the marker, because the fragment carries over.
+- **The rule.** Each `open` adds DNR session rules matching that token, `sub_frame` only, `initiatorDomains` the caller's host, `excludedRequestDomains` `sliccy.ai` and `tabIds` the caller's tab (`scope: 'tab'`, the default) or `-1` (`scope: 'panel'`, for the side panel's `/os/`, which has no `sliccExtension` of its own). They remove `X-Frame-Options`, and remove `Content-Security-Policy` only when a CSP header contains `frame-ancestors` (any case, any header). A plain iframe, a guessed token, the token in another tab, on a non-SLICC page, after `close()`, or in a frame that the framed page or any other non-SLICC document starts, stays refused.
+- **CSP trade-off.** DNR can only set, append or remove a whole header. Appending a policy can't loosen `frame-ancestors`, because every policy is enforced. So a page whose CSP has `frame-ancestors` loses its whole CSP in the framebuster frame, and its other directives (script, connect, frame sources) don't apply there; a page whose CSP has no `frame-ancestors` keeps it. Before Chrome 128, which added response header conditions, the rule falls back to removing any CSP on the frame.
+- **Refused.** `open` rejects a URL that isn't absolute `http:` or `https:`, any host on `sliccy.ai` (a trailing dot included), and an unknown scope.
+- **Not this rule's job.** It grants the framed page nothing but being displayable: no sandbox flags, messaging or access. Isolation, the sandbox without top navigation and the annotation-only channel are the component's. Navigations the framed page starts itself (links, a reload from inside) aren't lifted; to re-navigate, open a new `src`.
+- **Tests:** `framebuster.test.mjs` (fixtures with `X-Frame-Options: DENY`, `frame-ancestors 'none'`, a kept CSP and a split one, in a framebuster frame, a plain iframe on a SLICC page and on a non-SLICC page, the side panel) and `framebuster-fallback.test.mjs`.
 
 ## Handshake
 
@@ -110,6 +121,6 @@ Releases roll forward only: `scripts/cws-publish.mjs` refuses a version that isn
 | `storage`                             | The leader tab id and debugger state in `storage.session`                     |
 | `webRequest`                          | Relay redirect heads                                                          |
 | `webNavigation`                       | The guard's frame evidence and the leader tab's commits                       |
-| `declarativeNetRequestWithHostAccess` | Static CORS rules + session rules for forbidden headers                       |
+| `declarativeNetRequestWithHostAccess` | Static CORS rules + session rules for forbidden headers and framebuster frames |
 | `sidePanel`                           | The side panel that frames seven's `/os/`                                     |
 | `<all_urls>` (host)                   | Relay fetch to any URL, DNR rules for any upstream                            |

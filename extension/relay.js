@@ -21,8 +21,38 @@
   const expected = `https://${h}`;
   if (location.origin !== expected || globalThis.origin !== expected) throw 0;
 }
+function framebuster(page, frames, id, request) {
+  if (request.close) {
+    frames.get(id)?.postMessage({ close: true });
+    return;
+  }
+  if (!request.open || frames.has(id)) return;
+  const worker = chrome.runtime.connect({ name: 'slicc-framebuster' });
+  const ping = setInterval(() => {
+    try {
+      worker.postMessage({ ping: true });
+    } catch {}
+  }, 20000);
+  const done = (error) => {
+    if (!frames.delete(id)) return;
+    clearInterval(ping);
+    page.postMessage({ id, framebuster: { closed: true, error } });
+  };
+  frames.set(id, worker);
+  worker.onMessage.addListener((message) => {
+    if (typeof message.src === 'string') {
+      page.postMessage({ id, framebuster: { src: message.src } });
+      return;
+    }
+    if (message.closed || message.error) done(message.error);
+  });
+  worker.onDisconnect.addListener(() => done());
+  worker.postMessage({ open: { url: request.open.url, scope: request.open.scope } });
+}
+
 function serve(page) {
   const open = new Map();
+  const frames = new Map();
   let cdpPort;
   function cdpWorker() {
     if (cdpPort) return cdpPort;
@@ -58,6 +88,17 @@ function serve(page) {
         cdpWorker().postMessage(data.cdp);
       } catch (error) {
         page.postMessage({ cdp: { id: data.cdp.id, error: String(error?.message ?? error) } });
+      }
+      return;
+    }
+    if (data.framebuster) {
+      try {
+        framebuster(page, frames, id, data.framebuster);
+      } catch (error) {
+        page.postMessage({
+          id,
+          framebuster: { closed: true, error: String(error?.message ?? error) },
+        });
       }
       return;
     }
