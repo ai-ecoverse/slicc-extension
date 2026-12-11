@@ -27,6 +27,7 @@ if (typeof Uint8Array.fromBase64 !== 'function') {
 import { internal, listen, trusted } from './cdp.js';
 import { debuggerRescue } from './debugger-rescue.js';
 import { framebuster } from './framebuster.js';
+import { frameHost } from './framebuster-frames.js';
 import { installPanel } from './panel.js';
 
 void debuggerRescue(chrome).ready.catch(() => undefined);
@@ -48,7 +49,11 @@ const ready = dnr
   .getSessionRules()
   .then((rules) => dnr.updateSessionRules({ removeRuleIds: rules.map(({ id }) => id) }));
 let nextRule = 1;
-const framebusters = framebuster(chrome, { ready, next: () => nextRule++ });
+const framebusters = framebuster(chrome, {
+  ready,
+  next: () => nextRule++,
+  frames: frameHost(chrome),
+});
 const ims = {
   prod: 'https://ims-na1.adobelogin.com',
   stg1: 'https://ims-na1-stg1.adobelogin.com',

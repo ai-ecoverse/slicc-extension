@@ -10,6 +10,7 @@ if (typeof URL.canParse !== 'function') {
 }
 
 import { DebuggerGate, debuggerDomain, FrameWitnessMoved } from './debugger.js';
+import { frameHost } from './framebuster-frames.js';
 import {
   childFramesProtected,
   confirmRecovery,
@@ -563,6 +564,13 @@ class Connection {
     this.frameTrees = new WeakMap();
     this.castFrames = new WeakMap();
     this.debuggerGate = new DebuggerGate(this);
+    this.framebusters = frameHost(api);
+    this.relay = (message) => {
+      if (this.closed) return;
+      try {
+        this.port.postMessage(redacted(message, message.method));
+      } catch {}
+    };
     this.chain = Promise.resolve();
     this.pending = Promise.resolve();
     this.onEvent = this.onEvent.bind(this);
@@ -2709,12 +2717,21 @@ class Connection {
 
   async dispatch(message, holder) {
     const params = bag(message.params);
+    const framed = this.framebusters;
+    if (framed.owns(this, message.sessionId)) {
+      return framed.command(message.sessionId, message.method, params);
+    }
     const outright = refusedOutright(message.method, params, message.sessionId);
     if (outright) throw new Error(outright);
+    const frame = framed.lookup(params.targetId, this);
     switch (message.method) {
-      case 'Target.getTargets':
-        return this.targets();
+      case 'Target.getTargets': {
+        const listed = await this.targets();
+        listed.targetInfos.push(...framed.targets(this));
+        return listed;
+      }
       case 'Target.getTargetInfo':
+        if (frame) return { targetInfo: frame };
         return this.targetInfo(params);
       case 'Target.setDiscoverTargets':
         return this.discover(params);
@@ -2726,8 +2743,11 @@ class Connection {
         await activate(this.api, await this.guarded(params));
         return {};
       case 'Target.attachToTarget':
+        if (frame && params.flatten === true)
+          return framed.attach(this, frame.targetId, this.relay);
         return this.attach(params);
       case 'Target.detachFromTarget':
+        if (framed.owns(this, params.sessionId)) return framed.detach(params.sessionId);
         return this.detach(params);
       case 'Browser.getVersion':
         return version();
@@ -4563,6 +4583,7 @@ class Connection {
   shutdown() {
     if (this.closed) return;
     this.closed = true;
+    this.framebusters.drop(this);
     this.api.debugger.onEvent.removeListener(this.onEvent);
     this.api.debugger.onDetach.removeListener(this.onDetach);
     this.api.tabs.onUpdated?.removeListener(this.onUpdated);

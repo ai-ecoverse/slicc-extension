@@ -62,6 +62,19 @@ Seven's own sign-in popup opens on `about:blank#slicc-sign-in-<nonce>`, a nonce 
 - **CSP trade-off.** DNR can only set, append or remove a whole header. Appending a policy can't loosen `frame-ancestors`, because every policy is enforced. So a page whose CSP has `frame-ancestors` loses its whole CSP in the framebuster frame, and its other directives (script, connect, frame sources) don't apply there; a page whose CSP has no `frame-ancestors` keeps it. Before Chrome 128, which added response header conditions, the rule falls back to removing any CSP on the frame.
 - **Refused.** `open` rejects a URL that isn't absolute `http:` or `https:`, any host on `sliccy.ai` (a trailing dot included), and an unknown scope.
 - **Not this rule's job.** It grants the framed page nothing but being displayable: no sandbox flags, messaging or access. Isolation, the sandbox without top navigation and the annotation-only channel are the component's. Navigations the framed page starts itself (links, a reload from inside) aren't lifted; to re-navigate, open a new `src`.
+- **Over CDP** (ai-ecoverse/slicc-cdp#1209): while a tab holds an open `scope: 'tab'` framebuster, the extension attaches `chrome.debugger` to that tab privately, and detaches when the last one closes. If Chrome refuses the attach, `open` rejects with `slicc-extension: the framebuster could not attach the debugger: …`, removes its rules and leaves the tab alone. On the tab itself the extension sends only `Target.setAutoAttach` and `Target.detachFromTarget`, and the tab's session is never handed out.
+  - **Binding:** the framebuster's frame is the child frame target whose URL first carries the registration's token. It stays bound by target id across navigations.
+  - **Listing:** `sliccExtension.cdp`'s `Target.getTargets` and `Target.getTargetInfo` list the frame as an `iframe` with `parentId` (the tab) and `parentFrameId`, only while its document is http(s) and ordinary. Each navigation is re-checked: a protected or non-http(s) document detaches every client session (`Target.detachedFromTarget`) and drops the frame from the list until an ordinary one commits.
+  - **Attaching:** `Target.attachToTarget` with `flatten: true` gives a child session.
+  - **What the child session allows:**
+    - Sent to Chrome: `Page.enable`, `disable` and `setLifecycleEventsEnabled`, and `Runtime.enable`, `disable`, `releaseObject` and `releaseObjectGroup`.
+    - `Page.getFrameTree`, with protected frames removed.
+    - `Page.createIsolatedWorld` and `Page.getPermissionsPolicyState`, only on frames it has seen as ordinary.
+    - `Runtime.evaluate` and `Runtime.callFunctionOn`, only in execution contexts it announced with an ordinary http(s) origin (no `objectId`).
+    - `Network.enable`, `Network.disable`, `Target.setAutoAttach` and `Runtime.runIfWaitingForDebugger` are answered without effect.
+    - Everything else is refused.
+  - **Events:** runtime and page events only for those contexts and frames; no network events and no grandchild targets.
+  - **Tests:** `framebuster-cdp.test.mjs`.
 - **Tests:** `framebuster.test.mjs` (fixtures with `X-Frame-Options: DENY`, `frame-ancestors 'none'`, a kept CSP and a split one, in a framebuster frame, a plain iframe on a SLICC page and on a non-SLICC page, the side panel) and `framebuster-fallback.test.mjs`.
 
 ## Handshake
@@ -114,7 +127,7 @@ Releases roll forward only: `scripts/cws-publish.mjs` refuses a version that isn
 
 | Permission                            | Justification                                                                 |
 | ------------------------------------- | ----------------------------------------------------------------------------- |
-| `debugger`                            | `sliccExtension.cdp` for seven pages                                          |
+| `debugger`                            | `sliccExtension.cdp` for seven pages, and their framebuster frames            |
 | `alarms`                              | Wakes the service worker to detach a stuck debugger session                   |
 | `tabs`                                | The SLICC tab, and tab queries for CDP                                        |
 | `identity`                            | Adobe IMS sign-in via `launchWebAuthFlow`                                     |

@@ -45,7 +45,7 @@ export function framebusterRules(ids, { token, initiator, tabId, narrow }) {
   return [rule(ids[0], [xfo]), rule(ids[1], [csp], { responseHeaders: framing })];
 }
 
-export function framebuster(api, { ready, next }) {
+export function framebuster(api, { ready, next, frames }) {
   const dnr = api.declarativeNetRequest;
   let narrow = true;
 
@@ -83,12 +83,31 @@ export function framebuster(api, { ready, next }) {
     }
     let state = 'new';
     let held = Promise.resolve([]);
+    let base;
+    let registered = false;
     const release = () => {
       const was = held;
       held = Promise.resolve([]);
       return was
-        .then((ids) => (ids.length ? dnr.updateSessionRules({ removeRuleIds: ids }) : undefined))
+        .then(async (ids) => {
+          if (registered) {
+            registered = false;
+            await frames.unregister(base.tabId, base.token);
+          }
+          if (ids.length) await dnr.updateSessionRules({ removeRuleIds: ids });
+        })
         .catch(() => undefined);
+    };
+    const register = async (ids, scope) => {
+      if (!frames || scope !== 'tab') return ids;
+      try {
+        await frames.register(base.tabId, base.token);
+      } catch (error) {
+        await dnr.updateSessionRules({ removeRuleIds: ids }).catch(() => undefined);
+        throw error;
+      }
+      registered = true;
+      return ids;
     };
     const post = (message) => {
       try {
@@ -111,7 +130,6 @@ export function framebuster(api, { ready, next }) {
       if (state !== 'new' || !message?.open) return;
       state = 'opening';
       const { url, scope = 'tab' } = message.open;
-      let base;
       let src;
       try {
         const target = framed(url);
@@ -127,12 +145,14 @@ export function framebuster(api, { ready, next }) {
         port.disconnect();
         return;
       }
-      held = add(base).catch((error) => {
-        post({ error: String(error?.message ?? error) });
-        port.disconnect();
-        state = 'gone';
-        return [];
-      });
+      held = add(base)
+        .then((ids) => register(ids, scope))
+        .catch((error) => {
+          post({ error: String(error?.message ?? error) });
+          port.disconnect();
+          state = 'gone';
+          return [];
+        });
       void held.then(() => {
         if (state === 'gone') return;
         state = 'open';
