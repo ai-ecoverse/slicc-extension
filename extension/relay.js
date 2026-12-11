@@ -26,6 +26,11 @@ function framebuster(page, frames, id, request) {
     frames.get(id)?.postMessage({ close: true });
     return;
   }
+  if (request.annotate) {
+    const { n, active } = request.annotate;
+    frames.get(id)?.postMessage({ annotate: { n, active: active === true } });
+    return;
+  }
   if (!request.open || frames.has(id)) return;
   const worker = chrome.runtime.connect({ name: 'slicc-framebuster' });
   const ping = setInterval(() => {
@@ -42,6 +47,11 @@ function framebuster(page, frames, id, request) {
   worker.onMessage.addListener((message) => {
     if (typeof message.src === 'string') {
       page.postMessage({ id, framebuster: { src: message.src } });
+      return;
+    }
+    if (message.annotations || message.mode || message.annotated) {
+      const { annotations, mode, annotated } = message;
+      page.postMessage({ id, framebuster: { annotations, mode, annotated } });
       return;
     }
     if (message.closed || message.error) done(message.error);

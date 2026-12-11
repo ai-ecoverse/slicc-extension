@@ -11,3 +11,5 @@ extension/protected-rules.js
 extension/command-scope.js
 extension/protected.mjs
 extension/init-guard.js
+extension/annotations.js
+extension/mcpcat-annotations.mjs

@@ -182,6 +182,9 @@
 
   function framebuster(url, { scope = 'tab' } = {}) {
     const id = ++next;
+    const heard = new Set();
+    const asked = new Map();
+    let serial = 0;
     let ended;
     const closed = new Promise((resolve) => {
       ended = resolve;
@@ -190,17 +193,51 @@
       if (open.has(id)) port1.postMessage({ id, framebuster: { close: true } });
       return closed;
     };
+    const annotations = Object.freeze({
+      on(listener) {
+        heard.add(listener);
+        return () => heard.delete(listener);
+      },
+      mode(active) {
+        if (!open.has(id)) return Promise.resolve(false);
+        const n = ++serial;
+        return new Promise((resolve) => {
+          asked.set(n, resolve);
+          port1.postMessage({ id, framebuster: { annotate: { n, active: active === true } } });
+        });
+      },
+    });
+    const tell = (event) => {
+      for (const listener of heard) {
+        try {
+          listener(event);
+        } catch {}
+      }
+    };
+    const told = (message) => {
+      if (message.annotations) tell({ kind: 'batch', ...message.annotations });
+      if (message.mode) tell({ kind: 'mode', active: message.mode.active === true });
+      if (message.annotated) {
+        asked.get(message.annotated.n)?.(message.annotated.ok === true);
+        asked.delete(message.annotated.n);
+      }
+    };
     return new Promise((resolve, reject) => {
       let opened = false;
       open.set(id, ({ framebuster: message }) => {
         if (!message) return;
         if (typeof message.src === 'string' && !opened) {
           opened = true;
-          resolve(Object.freeze({ src: message.src, closed, close }));
+          resolve(Object.freeze({ src: message.src, closed, close, annotations }));
           return;
         }
-        if (!message.closed) return;
+        if (!message.closed) {
+          told(message);
+          return;
+        }
         open.delete(id);
+        for (const resolved of asked.values()) resolved(false);
+        asked.clear();
         ended();
         if (!opened) reject(new Error(message.error ?? 'slicc-extension: the framebuster closed'));
       });
@@ -214,7 +251,7 @@
       fetch: relayFetch,
       signIn,
       frames,
-      framebuster: Object.freeze({ version: 1, open: framebuster }),
+      framebuster: Object.freeze({ version: 2, open: framebuster }),
       cdp: Object.freeze({
         framesLease: 1,
         send,

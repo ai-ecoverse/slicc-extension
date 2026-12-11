@@ -129,7 +129,7 @@ test('the API is on seven pages, versioned, frozen', async (t) => {
     frozen: Object.isFrozen(globalThis.sliccExtension.framebuster),
     open: typeof globalThis.sliccExtension.framebuster.open,
   }));
-  assert.deepEqual(shape, { version: 1, frozen: true, open: 'function' });
+  assert.deepEqual(shape, { version: 2, frozen: true, open: 'function' });
 });
 
 test('plain iframes on a SLICC page still refuse both fixtures', async (t) => {
