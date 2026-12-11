@@ -14,7 +14,8 @@
     "webRequest",
     "webNavigation",
     "declarativeNetRequestWithHostAccess",
-    "sidePanel"
+    "sidePanel",
+    "scripting"
   ],
   "host_permissions": ["<all_urls>"],
   "content_security_policy": {

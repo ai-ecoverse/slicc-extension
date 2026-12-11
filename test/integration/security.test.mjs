@@ -158,19 +158,25 @@ test('B24-1 seven: an ordinary request paused before a navigation to the vault c
   );
 });
 
-test('the built manifest adds no permission or install warning over the pinned baseline, and the control proves an added permission is caught', async (t) => {
+test('the built manifest adds only the warning-free scripting permission and no install warning over the pinned baseline, and the control proves an added permission is caught', async (t) => {
   const read = async (path) => JSON.parse(await readFile(new URL(path, import.meta.url)));
   const built = await read('../../extension/manifest.json');
   const baseline = readBaselineManifest();
-  assert.deepEqual(await read('../../scripts/warning-free-permissions.json'), []);
+  const allowed = await read('../../scripts/warning-free-permissions.json');
+  assert.deepEqual(allowed, ['scripting']);
   for (const field of ['permissions', 'host_permissions', 'optional_permissions']) {
-    const have = baseline[field] ?? [];
+    const have = [...(baseline[field] ?? []), ...(field === 'permissions' ? allowed : [])];
     assert.deepEqual(
       (built[field] ?? []).filter((p) => !have.includes(p)),
       [],
-      `${field} adds nothing over the baseline`
+      `${field} adds nothing over the baseline and the warning-free allowlist`
     );
   }
+  assert.deepEqual(
+    built.permissions.filter((p) => !baseline.permissions.includes(p)),
+    ['scripting'],
+    'scripting is the only permission over the baseline'
+  );
   assert.equal(built.permissions.includes('notifications'), false, 'no notifications');
   assert.equal(built.externally_connectable, undefined, 'no externally_connectable');
   assert.equal(built.options_ui, undefined, 'no options page');

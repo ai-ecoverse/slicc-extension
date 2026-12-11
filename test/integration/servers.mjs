@@ -132,7 +132,17 @@ const framebusterPolicies = {
   split: { 'content-security-policy': ["script-src 'nonce-n'", "FRAME-ANCESTORS 'none'"] },
 };
 
+const probeScript = `addEventListener('message', ({ source, data }) => { if (source !== parent || data?.ask !== 'oai') return; parent.postMessage({ probe: true, href: location.href, oai: Boolean(document.oai && document.oai.annotation) }, '*'); });`;
+
 function framebusterFixture(response, pathname, searchParams) {
+  const probe = /^\/framebuster\/(probe|plainprobe)$/.exec(pathname)?.[1];
+  if (probe) {
+    return html(
+      response,
+      `<!doctype html><title>${probe}</title><script>${probeScript}</script><p id="target">${probe}</p>`,
+      probe === 'probe' ? { 'x-frame-options': 'DENY' } : {}
+    );
+  }
   if (pathname === '/framebuster-nest') {
     const src = JSON.stringify(searchParams.get('src') ?? '/');
     return html(

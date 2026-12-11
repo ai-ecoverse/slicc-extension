@@ -45,7 +45,7 @@ export function framebusterRules(ids, { token, initiator, tabId, narrow }) {
   return [rule(ids[0], [xfo]), rule(ids[1], [csp], { responseHeaders: framing })];
 }
 
-export function framebuster(api, { ready, next }) {
+export function framebuster(api, { ready, next, annotations }) {
   const dnr = api.declarativeNetRequest;
   let narrow = true;
 
@@ -83,9 +83,12 @@ export function framebuster(api, { ready, next }) {
     }
     let state = 'new';
     let held = Promise.resolve([]);
+    let annotated;
     const release = () => {
       const was = held;
       held = Promise.resolve([]);
+      annotated?.release();
+      annotated = undefined;
       return was
         .then((ids) => (ids.length ? dnr.updateSessionRules({ removeRuleIds: ids }) : undefined))
         .catch(() => undefined);
@@ -100,6 +103,13 @@ export function framebuster(api, { ready, next }) {
       void release();
     });
     port.onMessage.addListener((message) => {
+      if (message?.annotate && state === 'open') {
+        const { n, active } = message.annotate;
+        void (annotated?.mode(active) ?? Promise.resolve(false)).then((ok) =>
+          post({ annotated: { n, ok } })
+        );
+        return;
+      }
       if (message?.close === true) {
         state = 'gone';
         void release().then(() => {
@@ -136,6 +146,8 @@ export function framebuster(api, { ready, next }) {
       void held.then(() => {
         if (state === 'gone') return;
         state = 'open';
+        if (annotations && scope === 'tab')
+          annotated = annotations.register(base.tabId, base.token, post);
         post({ src });
       });
     });
