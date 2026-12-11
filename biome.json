@@ -3,7 +3,7 @@
   "extends": ["@ai-ecoverse/slicc-shared-web/biome"],
   "overrides": [
     {
-      "includes": ["**/cws-publish.mjs"],
+      "includes": ["**/cws-publish.mjs", "test/integration/fixtures/slicc-bios/**"],
       "linter": { "enabled": false },
       "formatter": { "enabled": false },
       "assist": { "enabled": false }

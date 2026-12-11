@@ -1,0 +1,21 @@
+{
+  "repository": "ai-ecoverse/slicc-bios",
+  "commit": "504c5e8fb5d90b1ecd1ba204b13351107d92d9e7",
+  "files": {
+    "sw.js": "14669b33435c54dc80dff1693bf81494a231637a",
+    "sw/integrity.js": "cf82bcea0f4879a96f463998d0e0abbe48e6258b",
+    "sw/lock.js": "0ab147a458ba8da77228f0dddebe813fc1e039af",
+    "sw/loopback.js": "cbb37cc7f8c9c7228a91d3daed75d569bf8c1c12",
+    "sw/opfs.js": "fdabd14e738ced53d7171f3a983e1aa5d32be3b6",
+    "sw/range.js": "957de244b17a202eb4a0df590cd37cadc4de6c6f",
+    "sw/resolve.js": "a6ce1de09c09ca613b78044a7ff77abee0a107d7",
+    "sw/routes.js": "2318ba93bd30e3d6faea2470b667950042969f86",
+    "sw/scan.js": "6ed291e6dc5e009a1df792cd5e1376ae5017234f",
+    "sw/seven-agent.js": "b8391e1c5c13ae29a7313f7f0a60f2d34fb930ae",
+    "sw/seven-rule.js": "e1f9a0983a019322b14c625ee84dbf57241b4401",
+    "sw/six.js": "11b4baa6ce73b6a96df911185d75b778fbfe5dbe",
+    "sw/strip.js": "a7ae2d1e791ac3f1a77fdd746cf20bf86bfeaea5",
+    "sw/stubs.js": "21ad5230172df1237a773ff81eccc9d29586300c",
+    "sw/transform.js": "2dab8408ced576aba69c5103d95931986af60ce4"
+  }
+}

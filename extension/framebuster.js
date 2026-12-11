@@ -5,6 +5,10 @@ export const framebusterKey = 'slicc-framebuster';
 export const scopes = ['tab', 'panel'];
 const xfo = { header: 'x-frame-options', operation: 'remove' };
 const csp = { header: 'content-security-policy', operation: 'remove' };
+const embedded = [
+  { header: 'cross-origin-resource-policy', operation: 'set', value: 'cross-origin' },
+  { header: 'cross-origin-embedder-policy', operation: 'set', value: 'credentialless' },
+];
 const framing = [{ header: 'content-security-policy', values: ['*frame-ancestors*'] }];
 
 function refuse(why) {
@@ -41,8 +45,8 @@ export function framebusterRules(ids, { token, initiator, tabId, narrow }) {
     condition: { ...condition, ...extra },
     action: { type: 'modifyHeaders', responseHeaders },
   });
-  if (!narrow) return [rule(ids[0], [xfo, csp])];
-  return [rule(ids[0], [xfo]), rule(ids[1], [csp], { responseHeaders: framing })];
+  if (!narrow) return [rule(ids[0], [xfo, csp, ...embedded])];
+  return [rule(ids[0], [xfo, ...embedded]), rule(ids[1], [csp], { responseHeaders: framing })];
 }
 
 export function framebuster(api, { ready, next, annotations }) {
