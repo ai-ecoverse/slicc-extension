@@ -1,126 +1,16 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { launch } from './chrome.mjs';
-import { extId } from './extension-page.mjs';
+import { close, fixture, frame, open, panel } from './framebuster-pages.mjs';
 
 const slicc = 'https://seven.sliccy.ai/';
 const elsewhere = 'https://ordinary.test/';
-const os = 'https://www.sliccy.ai/os/';
-const fixture = (name, host = 'other.test') => `https://${host}/framebuster/${name}`;
 
 let chrome;
 before(async () => {
   chrome = await launch();
 });
 after(() => chrome?.close());
-
-function open(page, url, options) {
-  return page.evaluate(
-    async (url, options) => {
-      try {
-        const frame = await globalThis.sliccExtension.framebuster.open(url, options ?? undefined);
-        globalThis.__framebusters ??= [];
-        globalThis.__framebusters.push(frame);
-        return { src: frame.src, index: globalThis.__framebusters.length - 1 };
-      } catch (error) {
-        return { error: error.message };
-      }
-    },
-    url,
-    options
-  );
-}
-
-function close(page, index) {
-  return page.evaluate(async (index) => {
-    const frame = globalThis.__framebusters[index];
-    let ended = false;
-    void frame.closed.then(() => {
-      ended = true;
-    });
-    await frame.close();
-    return ended || (await frame.closed.then(() => true));
-  }, index);
-}
-
-async function framing(src) {
-  const iframe = document.createElement('iframe');
-  let report = null;
-  const heard = ({ source, data }) => {
-    if (source === iframe.contentWindow && data?.framebuster) report = data;
-  };
-  addEventListener('message', heard);
-  const loaded = new Promise((resolve) => iframe.addEventListener('load', resolve, { once: true }));
-  iframe.src = src;
-  document.body.append(iframe);
-  await loaded;
-  const until = Date.now() + 1500;
-  while (!report && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
-  removeEventListener('message', heard);
-  iframe.remove();
-  return report ?? { refused: true };
-}
-
-function frame(page, src) {
-  return page.evaluate(framing, src);
-}
-
-async function targets(match) {
-  const { targetInfos } = await chrome.cdp.send('Target.getTargets');
-  return targetInfos.filter(match);
-}
-
-async function panel(t) {
-  const start = await chrome.visit(t, elsewhere);
-  const opener = await start.tab();
-  const helper = `chrome-extension://${extId}/manifest.json`;
-  await opener.send('Page.navigate', { url: helper });
-  await opener.until(
-    (href) => location.href === href && document.readyState === 'complete',
-    helper
-  );
-  const frameOf = (info) => info.type === 'iframe' && info.url === os;
-  const before = new Set((await targets(frameOf)).map((info) => info.targetId));
-  await opener.send('Runtime.evaluate', {
-    expression:
-      'chrome.windows.getCurrent().then((w) => chrome.sidePanel.open({ windowId: w.id })).then(() => true)',
-    awaitPromise: true,
-    userGesture: true,
-  });
-  let target;
-  for (const deadline = Date.now() + 15000; !target; ) {
-    [target] = (await targets(frameOf)).filter((info) => !before.has(info.targetId));
-    if (!target && Date.now() > deadline) throw new Error('the side panel never framed /os/');
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  const { sessionId } = await chrome.cdp.send('Target.attachToTarget', {
-    targetId: target.targetId,
-    flatten: true,
-  });
-  t.after(() =>
-    opener
-      .send('Runtime.evaluate', {
-        expression:
-          'chrome.windows.getCurrent().then((w) => chrome.sidePanel.close({ windowId: w.id }))',
-        awaitPromise: true,
-      })
-      .catch(() => undefined)
-  );
-  return {
-    async frame(src) {
-      const answer = await chrome.cdp.send(
-        'Runtime.evaluate',
-        {
-          expression: `(${framing})(${JSON.stringify(src)})`,
-          awaitPromise: true,
-          returnByValue: true,
-        },
-        sessionId
-      );
-      return answer.result.value;
-    },
-  };
-}
 
 test('the API is on seven pages, versioned, frozen', async (t) => {
   const tab = await chrome.visit(t, slicc);
@@ -259,7 +149,7 @@ test('open refuses what it must not frame', async (t) => {
 
 test('scope panel lifts only in the side panel', async (t) => {
   const leader = await chrome.visit(t, 'https://www.sliccy.ai/7/');
-  const side = await panel(t);
+  const side = await panel(chrome, t, elsewhere);
   const panelled = await open(leader, fixture('deny'), { scope: 'panel' });
   const tabbed = await open(leader, fixture('deny'));
   assert.deepEqual(await side.frame(fixture('deny')), { refused: true });

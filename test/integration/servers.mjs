@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createServer as createPlainServer } from 'node:http';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
@@ -134,6 +134,168 @@ const framebusterPolicies = {
 
 const probeScript = `addEventListener('message', ({ source, data }) => { if (source !== parent || data?.ask !== 'oai') return; parent.postMessage({ probe: true, href: location.href, oai: Boolean(document.oai && document.oai.annotation) }, '*'); });`;
 
+const cookieNames = (request) =>
+  (request.headers.cookie ?? '')
+    .split(/;\s*/)
+    .filter(Boolean)
+    .map((pair) => pair.split('=')[0])
+    .sort();
+
+const kitScript = `const names = (text) => text.split(/;\\s*/).filter(Boolean).map((pair) => pair.split('=')[0]).sort();
+const img = (src) => new Promise((resolve) => { const image = new Image(); image.onload = () => resolve(true); image.onerror = () => resolve(false); image.src = src; });
+const script = (src, name) => new Promise((resolve) => { const element = document.createElement('script'); element.onload = () => resolve(globalThis[name] === true); element.onerror = () => resolve(false); element.src = src; document.head.append(element); });
+const font = (src) => new FontFace('kit', 'url(' + src + ')').load().then(() => true, () => false);
+const frame = (src, credentialless) => new Promise((resolve) => { const element = document.createElement('iframe'); if (credentialless) element.credentialless = true; addEventListener('message', ({ source, data }) => { if (source === element.contentWindow && data?.framebuster) resolve(true); }); element.src = src; document.body.append(element); setTimeout(() => resolve(false), 3000); });
+const worker = (src) => new Promise((resolve) => { try { const running = new Worker(src); running.onmessage = ({ data }) => resolve(data === 'up'); running.onerror = () => resolve(false); setTimeout(() => resolve(false), 3000); } catch { resolve(false); } });
+const echo = (src) => fetch(src, { credentials: 'include' }).then((response) => response.json(), (error) => ({ error: error.name }));
+const cross = 'https://ordinary.test/framebuster-kit/';
+const checks = { img: img(cross + 'img'), imgCorp: img(cross + 'img?corp=1'), imgCookie: img(cross + 'img?need=fb-none'), imgOwnCookie: img('/framebuster-kit/img?need=fb-none'), script: script(cross + 'script.js?name=__kitScript', '__kitScript'), font: font(cross + 'font'), frame: frame('https://ordinary.test/framebuster/open'), frameCredentialless: frame('https://ordinary.test/framebuster/open', true), worker: worker('/framebuster-kit/worker.js'), fetchOwn: echo('/framebuster-kit/echo'), fetchCross: echo(cross + 'echo') };
+Promise.all(Object.values(checks)).then((values) => { const results = Object.fromEntries(Object.keys(checks).map((key, at) => [key, values[at]])); parent.postMessage({ framebuster: 'kit', href: location.href, crossOriginIsolated, server: SERVER, doc: names(document.cookie), results }, '*'); });`;
+
+let kitFont;
+async function fontBytes() {
+  const root = new URL('../../node_modules/playwright-core/lib/', import.meta.url);
+  const found = (await readdir(root, { recursive: true })).find((name) => name.endsWith('.ttf'));
+  return found ? readFile(new URL(found, root)) : null;
+}
+
+function framebusterKit(request, response, pathname, searchParams) {
+  const asked = /^\/framebuster-kit\/([\w.-]+)$/.exec(pathname)?.[1];
+  if (!asked) return false;
+  const cookies = cookieNames(request);
+  const base = { 'cache-control': 'no-store' };
+  if (asked === 'set-cookies') {
+    response
+      .writeHead(200, {
+        ...base,
+        'content-type': 'text/html; charset=utf-8',
+        'set-cookie': [
+          'fb-none=1; Secure; SameSite=None; Path=/',
+          'fb-lax=1; Secure; SameSite=Lax; Path=/',
+        ],
+      })
+      .end('<!doctype html><title>cookies</title><p>cookies set</p>');
+    return true;
+  }
+  if (asked === 'img') {
+    const need = searchParams.get('need');
+    if (need && !cookies.includes(need)) {
+      response.writeHead(404, base).end();
+      return true;
+    }
+    const corp = searchParams.has('corp') ? { 'cross-origin-resource-policy': 'cross-origin' } : {};
+    response.writeHead(200, { ...base, ...corp, 'content-type': 'image/png' }).end(onePixel);
+    return true;
+  }
+  if (asked === 'script.js') {
+    const name = JSON.stringify(searchParams.get('name') ?? '__kitScript');
+    response
+      .writeHead(200, { ...base, 'content-type': 'text/javascript; charset=utf-8' })
+      .end(`globalThis[${name}] = true;`);
+    return true;
+  }
+  if (asked === 'worker.js') {
+    response
+      .writeHead(200, { ...base, 'content-type': 'text/javascript; charset=utf-8' })
+      .end("postMessage('up');");
+    return true;
+  }
+  if (asked === 'font') {
+    kitFont ??= fontBytes();
+    kitFont.then((bytes) => {
+      if (!bytes) return response.writeHead(404, base).end();
+      response
+        .writeHead(200, { ...base, 'content-type': 'font/ttf', 'access-control-allow-origin': '*' })
+        .end(bytes);
+    });
+    return true;
+  }
+  if (asked === 'echo') {
+    response
+      .writeHead(200, {
+        ...base,
+        'content-type': 'application/json',
+        'access-control-allow-origin': request.headers.origin ?? '*',
+        'access-control-allow-credentials': 'true',
+      })
+      .end(JSON.stringify({ cookies }));
+    return true;
+  }
+  return false;
+}
+
+const ownIsolation = (value, corp) => ({
+  'cross-origin-embedder-policy': value,
+  ...(corp === 'none' ? {} : { 'cross-origin-resource-policy': 'cross-origin' }),
+});
+
+function framebusterSigned(request, response, pathname, searchParams) {
+  const coep = searchParams.get('coep');
+  const policy = coep
+    ? ownIsolation(coep, searchParams.get('corp'))
+    : { 'x-frame-options': 'DENY' };
+  const cookies = cookieNames(request);
+  if (pathname === '/framebuster/kit') {
+    return html(
+      response,
+      `<!doctype html><title>kit</title><p>kit</p><script>${kitScript.replace('SERVER', JSON.stringify(cookies))}</script>`,
+      policy
+    );
+  }
+  if (pathname === '/framebuster/signed') {
+    const signedIn = cookies.includes('fb-none');
+    const report = `parent.postMessage({ framebuster: 'signed', href: location.href, signedIn: ${signedIn}, server: ${JSON.stringify(cookies)}, doc: document.cookie.split(/;\\s*/).filter(Boolean).map((pair) => pair.split('=')[0]).sort() }, '*');`;
+    return html(
+      response,
+      `<!doctype html><title>signed</title><p>${signedIn ? 'signed in' : 'signed out'}</p><script>${report}</script>`,
+      policy
+    );
+  }
+  if (pathname === '/framebuster-isolated') {
+    return html(response, '<!doctype html><title>isolated</title><p>isolated</p>', {
+      'cross-origin-opener-policy': 'same-origin',
+      'cross-origin-embedder-policy': 'require-corp',
+    });
+  }
+  return false;
+}
+
+const biosDir = new URL('fixtures/slicc-bios/', import.meta.url);
+let biosPin;
+
+function biosWorker(request, response, pathname) {
+  const host = (request.headers.host ?? '').split(':')[0];
+  if (host !== 'www.sliccy.ai' || !pathname.startsWith('/7/')) return false;
+  const name = pathname.slice('/7/'.length);
+  if (name === 'packages/package-lock.json') {
+    const integrity =
+      'sha512-N23JN4G1MuuLtAWPs5oClx8O8VzPHXIPr+3VApLAKOV8SCuZNy5q3Si+Rr8x2PmCdA74j+iskZkXTTjXt3i/OA==';
+    response
+      .writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      .end(
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: { 'node_modules/@ai-ecoverse/slicc-browsers': { integrity } },
+        })
+      );
+    return true;
+  }
+  if (!/^(sw\.js|sw\/[\w-]+\.js)$/.test(name)) return false;
+  biosPin ??= readFile(new URL('pin.json', biosDir), 'utf8').then((text) => JSON.parse(text));
+  void biosPin.then(async ({ files }) => {
+    if (!Object.hasOwn(files, name)) return response.writeHead(404).end();
+    const body = await readFile(new URL(name, biosDir));
+    response
+      .writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'no-store',
+        ...(name === 'sw.js' ? { 'service-worker-allowed': '/' } : {}),
+      })
+      .end(body);
+  });
+  return true;
+}
+
 function framebusterFixture(response, pathname, searchParams) {
   const probe = /^\/framebuster\/(probe|plainprobe)$/.exec(pathname)?.[1];
   if (probe) {
@@ -182,6 +344,9 @@ export async function pages(tls) {
       search: searchParams.toString(),
     });
     if (workers.handle(request, response, pathname, searchParams, seen.at(-1).host)) return;
+    if (biosWorker(request, response, pathname)) return;
+    if (framebusterKit(request, response, pathname, searchParams)) return;
+    if (framebusterSigned(request, response, pathname, searchParams)) return;
     if (framebusterFixture(response, pathname, searchParams)) return;
     if (probes(response, pathname, searchParams)) return;
     if (seven(request, response, pathname, searchParams)) return;

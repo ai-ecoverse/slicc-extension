@@ -3,6 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { launch } from './chrome.mjs';
+import { isolate, isolation, os } from './framebuster-pages.mjs';
 
 const slicc = 'https://seven.sliccy.ai/';
 const fixture = (name) => `https://other.test/framebuster/${name}`;
@@ -68,4 +69,15 @@ test('without response header conditions, any CSP on the frame is removed', asyn
   assert.equal(kept.framebuster, 'kept');
   assert.equal(kept.unsafe, true, 'the fallback removes a CSP without frame-ancestors too');
   assert.equal((await shown(tab, fixture('none'))).framebuster, 'none');
+});
+
+test("the fallback rule also loads a frame under seven's isolation", async (t) => {
+  const { installed } = await isolate(chrome, t);
+  assert.equal(installed.error, undefined);
+  await chrome.visit(t, 'https://other.test/framebuster-kit/set-cookies');
+  const tab = await chrome.visit(t, os);
+  assert.equal((await isolation(tab)).servedFrom, 'opfs');
+  const signed = await shown(tab, fixture('signed'));
+  assert.equal(signed.framebuster, 'signed');
+  assert.equal(signed.signedIn, true);
 });
