@@ -1,6 +1,6 @@
 # slicc-extension
 
-The Chrome extension for SLICC 7 (seven), the SLICC pages on `*.sliccy.ai`. Seven runs in an ordinary web tab, and a web page can't do some things seven needs: read other sites without CORS, drive the browser it runs in, sign in to Adobe in a popup it controls, or show a site that refuses to be framed. The extension gives seven pages those powers, and keeps them away from the pages that must stay out of reach: the vault, SLICC's own tabs and every site that isn't SLICC.
+The Chrome extension for SLICC 7 (seven), the SLICC pages on `*.sliccy.ai`. Seven runs in an ordinary web tab, and a web page can't do some things seven needs: read other sites without CORS, drive the browser it runs in, sign in to Adobe in a popup it controls, or show a site that refuses to be framed. The extension gives seven pages those powers. No other site can use them, and they can't be turned on the vault or SLICC's own tabs.
 
 It also keeps one SLICC tab open on `https://www.sliccy.ai/7/` and shows seven in Chrome's side panel. It always uses seven and never opens SLICC 6 (six).
 
@@ -43,11 +43,12 @@ Most programs don't call these directly: [slicc-bios](https://github.com/ai-ecov
 
 ## What it guarantees
 
-- **Protected origins get nothing.** The vault, `get`, `mcpcat`, `echo`, `lease-pilot` and the sliccy.ai apex get no content scripts, relay or CDP. No web page can `chrome.runtime.connect` to the extension. The CDP guard refuses to attach to, navigate to, read or intercept protected origins, and hides their cookies. The rules come from the pinned [slicc-browsers](https://github.com/ai-ecoverse/slicc-browsers#protected-origins) catalog and engine, and are certified with its [guard vectors](https://github.com/ai-ecoverse/slicc-browsers#guard-vectors).
+- **Only seven gets the extension.** The vault hosts, `get`, `mcpcat`, `echo`, `lease-pilot` and the sliccy.ai apex get no content scripts, relay or CDP, and neither does any site outside sliccy.ai. No web page can `chrome.runtime.connect` to the extension.
+- **Protected origins are out of reach.** The protected origins are the vault hosts and the one-label sliccy.ai hosts (seven, www, branch previews such as `main--seven`), except `get`, `mcpcat`, `echo` and `lease-pilot`, which the guard drives as ordinary pages, like the apex. The CDP guard refuses to attach to, navigate to, read or intercept protected origins, and hides the `sliccy.ai` cookies they read. The rules come from the pinned [slicc-browsers](https://github.com/ai-ecoverse/slicc-browsers#protected-origins) catalog and engine, and are certified with its [guard vectors](https://github.com/ai-ecoverse/slicc-browsers#guard-vectors).
 - **No browser-wide weakening.** No `Browser.*` session, no certificate-error overrides.
-- **Secrets stay in the service worker.** The relay omits credentials. The cookies sent to a framebuster frame never reach the page, a port or a log.
+- **Secrets stay in the service worker.** The relay omits credentials. A framebuster frame's own site gets the user's cookies for it, but the cookie values never reach the SLICC page, a port or a log.
 - **Six's data is kept.** Nothing deletes what six stored (IndexedDB `records`, `chrome.storage.local`).
-- **Releases roll forward.** A release never goes below the store's version and never adds a permission over the live listing. The store's copy is checked hourly against the GitHub release.
+- **Releases roll forward.** A release never goes below the store's version, and adds no permission over the live listing except those in [`scripts/warning-free-permissions.json`](scripts/warning-free-permissions.json), which add no install warning. The store's copy is checked hourly against the GitHub release.
 
 The [reference](#reference) below states each rule exactly. Everything the extension asks for is in [Permissions](#permissions).
 
