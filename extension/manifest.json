@@ -15,7 +15,8 @@
     "webNavigation",
     "declarativeNetRequestWithHostAccess",
     "sidePanel",
-    "scripting"
+    "scripting",
+    "cookies"
   ],
   "host_permissions": ["<all_urls>"],
   "content_security_policy": {

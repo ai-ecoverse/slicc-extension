@@ -49,11 +49,11 @@ export function framebusterRules(ids, { token, initiator, tabId, narrow }) {
   return [rule(ids[0], [xfo, ...embedded]), rule(ids[1], [csp], { responseHeaders: framing })];
 }
 
-export function framebuster(api, { ready, next, annotations }) {
+export function framebuster(api, { ready, next, annotations, cookies }) {
   const dnr = api.declarativeNetRequest;
   let narrow = true;
 
-  async function add(base) {
+  async function framing(base) {
     const ids = [next(), next()];
     await ready;
     if (narrow) {
@@ -71,6 +71,20 @@ export function framebuster(api, { ready, next, annotations }) {
     return ids;
   }
 
+  async function add(base, target, scope, caller) {
+    const ids = await framing(base);
+    const jar = cookies?.open({
+      ...base,
+      key: framebusterKey,
+      caller,
+      origin: target,
+      panel: scope === 'panel',
+      next,
+    });
+    await jar?.ready;
+    return { ids, jar };
+  }
+
   function where(sender, scope) {
     if (!scopes.includes(scope)) throw refuse(`has no scope ${JSON.stringify(scope)}`);
     if (scope === 'panel') return api.tabs?.TAB_ID_NONE ?? -1;
@@ -86,15 +100,21 @@ export function framebuster(api, { ready, next, annotations }) {
       return true;
     }
     let state = 'new';
-    let held = Promise.resolve([]);
+    const none = { ids: [] };
+    let held = Promise.resolve(none);
     let annotated;
     const release = () => {
       const was = held;
-      held = Promise.resolve([]);
+      held = Promise.resolve(none);
       annotated?.release();
       annotated = undefined;
       return was
-        .then((ids) => (ids.length ? dnr.updateSessionRules({ removeRuleIds: ids }) : undefined))
+        .then(({ ids, jar }) =>
+          Promise.all([
+            jar?.release(),
+            ids.length ? dnr.updateSessionRules({ removeRuleIds: ids }) : undefined,
+          ])
+        )
         .catch(() => undefined);
     };
     const post = (message) => {
@@ -127,8 +147,9 @@ export function framebuster(api, { ready, next, annotations }) {
       const { url, scope = 'tab' } = message.open;
       let base;
       let src;
+      let target;
       try {
-        const target = framed(url);
+        target = framed(url);
         const token = crypto.randomUUID();
         base = {
           token,
@@ -141,11 +162,11 @@ export function framebuster(api, { ready, next, annotations }) {
         port.disconnect();
         return;
       }
-      held = add(base).catch((error) => {
+      held = add(base, target, scope, port.sender.tab?.id).catch((error) => {
         post({ error: String(error?.message ?? error) });
         port.disconnect();
         state = 'gone';
-        return [];
+        return none;
       });
       void held.then(() => {
         if (state === 'gone') return;
