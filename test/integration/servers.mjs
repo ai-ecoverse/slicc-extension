@@ -5,6 +5,7 @@ import { createServer as createPlainServer } from 'node:http';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { extId } from './extension-page.mjs';
+import { cookiePages } from './framebuster-cookie-pages.mjs';
 import { workerPages } from './worker-pages.mjs';
 
 export function certificate(dir) {
@@ -336,6 +337,7 @@ export async function pages(tls) {
   const seen = [];
   const refusedLoads = new Map();
   const workers = workerPages();
+  const cookieSites = cookiePages();
   const handle = (request, response) => {
     const { pathname, searchParams } = new URL(request.url, 'https://vault.sliccy.ai');
     seen.push({
@@ -344,6 +346,7 @@ export async function pages(tls) {
       search: searchParams.toString(),
     });
     if (workers.handle(request, response, pathname, searchParams, seen.at(-1).host)) return;
+    if (cookieSites.handle(request, response, pathname, searchParams, seen.at(-1).host)) return;
     if (biosWorker(request, response, pathname)) return;
     if (framebusterKit(request, response, pathname, searchParams)) return;
     if (framebusterSigned(request, response, pathname, searchParams)) return;
@@ -647,6 +650,7 @@ export async function pages(tls) {
     seen,
     refusedLoads,
     workers,
+    cookieLog: cookieSites.log,
   };
 }
 
