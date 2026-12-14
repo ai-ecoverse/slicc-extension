@@ -136,6 +136,8 @@ npm run pack
 
 `npm run build` generates the gates, the engine loader and the protected rules from the pinned `@ai-ecoverse/slicc-browsers`, and the annotations bundle from the pinned `@ai-ecoverse/mcpcat`; it fetches nothing. Everything else in `extension/` is hand-written JavaScript. `npm test` builds and runs the integration tests in [`test/integration/`](test/integration), which drive the real extension in Chromium and specify its behaviour. `npm run pack [version]` writes `artifacts/slicc-extension.zip`. The manifest carries the production `key`, so the unpacked extension has the store's ID.
 
+The store's video and promo tiles render with `npm --prefix promo run produce` (Node 26 and FFmpeg) into `promo/out/`.
+
 ## CI and releases
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs [slicc-shared-web's pipeline](https://github.com/ai-ecoverse/slicc-shared-web#pipeline). Require `ci / integration` and `ci / review`.
