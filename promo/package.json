@@ -1,0 +1,20 @@
+{
+  "name": "slicc-store-promo",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "produce": "npm ci --include=dev --ignore-scripts && npm run render -- --install",
+    "render": "node render.mjs"
+  },
+  "devDependencies": {
+    "@ai-ecoverse/slicc-kernel": "1.204.4",
+    "@ai-ecoverse/slicc-spectrum": "2.31.0",
+    "@ai-ecoverse/wasm-bash": "5.3.0-23",
+    "@ai-ecoverse/wasm-coreutils": "9.12.0-18",
+    "@fontsource/jetbrains-mono": "5.3.1",
+    "@fontsource/outfit": "5.3.1",
+    "@napi-rs/canvas": "1.2.1",
+    "playwright-core": "1.65.2"
+  }
+}

@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <title>Batch board</title>
+    <style>
+    @font-face {
+      font-family: Outfit;
+      src: url("data:font/woff2;base64,OUTFIT_BASE64");
+    }
+    body {
+      margin: 0;
+      padding: 22px 26px;
+      background: #25174e;
+      color: #fff5d9;
+      font:
+        18px Outfit,
+        sans-serif;
+    }
+    header,
+    article,
+    button {
+      display: flex;
+      align-items: center;
+    }
+    h1 {
+      margin: 0 auto 0 0;
+      font-size: 32px;
+    }
+    button {
+      border: 2px solid #b7a0ff;
+      border-radius: 28px;
+      padding: 9px 16px;
+      background: none;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+    button[aria-pressed="true"] {
+      background: #66ffdf;
+      border-color: #66ffdf;
+      color: #25174e;
+    }
+    main {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+      margin: 17px 0;
+    }
+    article {
+      border-radius: 18px;
+      padding: 13px 16px;
+      background: #42277c;
+      gap: 15px;
+    }
+    article::before {
+      content: "";
+      width: 45px;
+      height: 38px;
+      background: var(--flavor);
+      border-radius: 26px 26px 9px 9px;
+      box-shadow: inset -4px -6px #25174e33;
+    }
+    strong {
+      margin-left: auto;
+      font-size: 25px;
+      color: #c9b8ff;
+    }
+    .low strong {
+      color: #ffcd5a;
+    }
+    small {
+      display: block;
+      color: #d2c4ff;
+    }
+    p {
+      margin: 0;
+      color: #66ffdf;
+      font-size: 21px;
+    }
+    body:has([aria-pressed="true"]) article {
+      flex-direction: column;
+      font-size: 27px;
+      text-align: center;
+      padding: 32px 0;
+    }
+    body:has([aria-pressed="true"]) article:not(.low) {
+      display: none;
+    }
+    body:has([aria-pressed="true"]) strong {
+      margin: 0;
+    }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Batch board</h1>
+      <button type="button" aria-pressed="false">Low stock only</button>
+    </header>
+    <main></main>
+    <p></p>
+    <script type="module">
+    const stock = await window.slicc.readFile('/home/stock.tsv');
+    const colors = { Mango: '#ffb934', Mint: '#6ef3cd', Berry: '#ff87b6' };
+    const low = [];
+    for (const row of stock.trim().split('\n')) {
+      const [tubs, flavor, shop] = row.split('\t');
+      const item = document.createElement('article');
+      item.style.setProperty('--flavor', colors[flavor]);
+      const name = document.createElement('div');
+      name.textContent = flavor;
+      const location = document.createElement('small');
+      location.textContent = shop;
+      name.append(location);
+      const count = document.createElement('strong');
+      count.textContent = `${tubs} ${tubs === '1' ? 'tub' : 'tubs'}`;
+      if (Number(tubs) < 3) {
+        item.className = 'low';
+        low.push(`${flavor} for ${shop}`);
+      }
+      item.append(name, count);
+      document.querySelector('main').append(item);
+    }
+    const button = document.querySelector('button');
+    const status = document.querySelector('p');
+    status.textContent = `${low.length} flavors below 3 tubs`;
+    button.onclick = () => {
+      const filter = button.ariaPressed === 'false';
+      button.ariaPressed = String(filter);
+      status.textContent = filter
+        ? `Churn next: ${low.join(' and ')}`
+        : `${low.length} flavors below 3 tubs`;
+    };
+    </script>
+  </body>
+</html>

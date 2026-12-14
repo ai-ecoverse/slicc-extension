@@ -188,6 +188,10 @@ npm run pack
 
 After a build, `node scripts/guard-test-files.mjs` lists the integration files that import the guard directly, through a fixture or as an esbuild entry point, plus its three explicit Chromium placement controls, each marked real-harness or fake-API. It doesn't replace the full CI shards.
 
+### Store artwork
+
+With Node 26 and FFmpeg (libx264 and PNG), run `npm --prefix promo run produce` from the repo root. It installs the promo dependencies and Playwright’s Chrome for Testing, then writes the silent video and both tiles to `promo/out/`. To splice in a silent MP4, run `npm --prefix promo run render -- /path/to/clip.mp4 20 28` (start and end in seconds; requires ffprobe).
+
 ### CI and releases
 
 `.github/workflows/ci.yml` is the only caller of [slicc-shared-web's pipeline](https://github.com/ai-ecoverse/slicc-shared-web#pipeline) (`pipeline.yml@v2.8.4`, matching the `@ai-ecoverse/slicc-shared-web` devDependency). Require `ci / integration` and `ci / review`.
