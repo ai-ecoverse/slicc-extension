@@ -212,10 +212,11 @@ test('inside a registered frame: what loads and what does not', async (t) => {
   const unisolated = await frame(plain, other.src, kitWait);
   report(t, 'registered kit on a plain seven page', unisolated);
   await close(plain, other.index);
+  const registered = { ...underCredentialless, fetchOwn: { cookies: ['fb-lax', 'fb-none'] } };
   assert.equal(isolated.framebuster, 'kit');
-  assert.deepEqual(isolated.results, underCredentialless);
+  assert.deepEqual(isolated.results, registered);
   assert.equal(unisolated.framebuster, 'kit');
-  assert.deepEqual(unisolated.results, underCredentialless);
+  assert.deepEqual(unisolated.results, registered);
 });
 
 test('frames that are not registered keep their headers', async (t) => {

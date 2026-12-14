@@ -28,6 +28,7 @@ import { annotationsHost } from './annotations-host.js';
 import { internal, listen, trusted } from './cdp.js';
 import { debuggerRescue } from './debugger-rescue.js';
 import { framebuster } from './framebuster.js';
+import { framebusterCookies } from './framebuster-cookies.js';
 import { installPanel } from './panel.js';
 
 void debuggerRescue(chrome).ready.catch(() => undefined);
@@ -53,6 +54,7 @@ const framebusters = framebuster(chrome, {
   ready,
   next: () => nextRule++,
   annotations: annotationsHost(chrome),
+  cookies: framebusterCookies(chrome),
 });
 const ims = {
   prod: 'https://ims-na1.adobelogin.com',
