@@ -2032,26 +2032,26 @@ test('shield owns Fetch: protected requests never reach the client, client patte
   await tick();
   assert.deepEqual(
     events(connection, 'Fetch.requestPaused').map((e) => [e.params.requestId, e.sessionId]),
-    [['i1', '8']]
+    [['i1', second]]
   );
   const forged = await command(cdp, connection, {
     id: 5,
     method: 'Fetch.continueRequest',
     params: { requestId: 'i1' },
-    sessionId: second,
+    sessionId: '8',
   });
   assert.match(forged.error, /^slicc: refused: /, 'only the owner answers');
   await command(cdp, connection, {
     id: 6,
     method: 'Fetch.continueRequest',
     params: { requestId: 'i1' },
-    sessionId: '8',
+    sessionId: second,
   });
   assert.deepEqual(
     events(connection, 'Fetch.requestPaused').map((e) => [e.params.requestId, e.sessionId]),
     [
-      ['i1', '8'],
       ['i1', second],
+      ['i1~1', '8'],
     ]
   );
   assert.equal(
@@ -2061,8 +2061,8 @@ test('shield owns Fetch: protected requests never reach the client, client patte
   await command(cdp, connection, {
     id: 7,
     method: 'Fetch.continueRequest',
-    params: { requestId: 'i1' },
-    sessionId: second,
+    params: { requestId: 'i1~1' },
+    sessionId: '8',
   });
   assert.deepEqual(user(api).at(-1), {
     tabId: 8,

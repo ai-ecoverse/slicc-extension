@@ -1724,6 +1724,7 @@ class Connection {
         requests: new Map(),
         sealedRequests: new Map(),
         fetchOwners: new Map(),
+        interceptions: new Map(),
         requestOwners: new Map(),
         networkStreams: new NetworkStreams(anyProtected),
         held: new Map(),
@@ -1905,7 +1906,13 @@ class Connection {
   candidates(tabId, paused, after) {
     const out = [];
     let passed = after === undefined;
-    for (const sessionId of this.sessionsOf(tabId)) {
+    const sessions = this.sessionsOf(tabId);
+    const outgoingStage =
+      paused.authChallenge === undefined &&
+      paused.responseStatusCode === undefined &&
+      paused.responseErrorReason === undefined;
+    if (outgoingStage) sessions.reverse();
+    for (const sessionId of sessions) {
       if (!passed) {
         if (sessionId === after) passed = true;
         continue;
@@ -1924,6 +1931,33 @@ class Connection {
     return out;
   }
 
+  addressed(tab, params, sessionId) {
+    const { requestId, redirectedRequestId } = params;
+    if (typeof requestId !== 'string') return params;
+    let given = tab.interceptions.get(requestId);
+    if (!given) {
+      given = new Map();
+      tab.interceptions.set(requestId, given);
+      if (tab.interceptions.size > 5000)
+        tab.interceptions.delete(tab.interceptions.keys().next().value);
+    }
+    if (!given.has(sessionId))
+      given.set(sessionId, given.size === 0 ? requestId : `${requestId}~${given.size}`);
+    const out = { ...params, requestId: given.get(sessionId) };
+    const before = tab.interceptions.get(redirectedRequestId)?.get(sessionId);
+    if (before !== undefined) out.redirectedRequestId = before;
+    return out;
+  }
+
+  unaddressed(tab, params, sessionId) {
+    const { requestId } = params;
+    if (typeof requestId !== 'string') return params;
+    const [base] = requestId.split('~');
+    const given = tab.interceptions.get(base);
+    if (!given) return params;
+    return { ...params, requestId: given.get(sessionId) === requestId ? base : '' };
+  }
+
   async advance(tabId, requestId, entry) {
     const tab = this.tabState(tabId);
     if (!tab) return;
@@ -1932,7 +1966,11 @@ class Connection {
       entry.owner = next;
       entry.claimed = false;
       this.post(
-        { method: entry.method, params: entry.params, sessionId: next },
+        {
+          method: entry.method,
+          params: this.addressed(tab, entry.params, next),
+          sessionId: next,
+        },
         entry.method,
         undefined,
         entry.arrival
@@ -2048,7 +2086,8 @@ class Connection {
       named,
       arrival: this.later(arrival),
     });
-    this.post({ method, params, sessionId: first }, method, undefined, arrival);
+    const addressed = this.addressed(tab, params, first);
+    this.post({ method, params: addressed, sessionId: first }, method, undefined, arrival);
   }
 
   frameProtected(tab, frameId) {
@@ -2697,6 +2736,8 @@ class Connection {
     const session = this.sessionOf(sessionId);
     const { tabId } = session;
     const tab = this.tabState(tabId);
+    if (FETCH_ANSWERS.has(method) || FETCH_READS.has(method))
+      params = this.unaddressed(tab, params, sessionId);
     if (lockSetup(method)) return this.subscribe(tabId, tab, method, params, sessionId, session);
     if (treeRead(method)) return this.treeCommand(message, params, tabId, tab);
     if (networkSetting(method, params))

@@ -850,8 +850,8 @@ for (const transport of transports) {
     assert.equal(answer.plain, 200);
     assert.deepEqual(
       answer.seen.filter(([, url]) => url.includes('n=plain')).map(([who]) => who),
-      ['first', 'second'],
-      'the request reaches each session in attach order'
+      ['second', 'first'],
+      'the request reaches the later-attached session first, as in Chrome'
     );
     assert.deepEqual(
       answer.seen.filter(([, url]) => url.includes('vault')),
@@ -859,6 +859,58 @@ for (const transport of transports) {
       'the protected request is continued by the backend'
     );
     assert.notEqual(answer.guarded, 'error');
+  });
+}
+
+for (const transport of transports) {
+  test(`${transport} two sessions with Fetch on one tab get their own requestIds, in Chrome's order at both stages`, async (t) => {
+    const page = await client(t, transport);
+    const answer = await page.evaluate(async (ordinary) => {
+      const { targetId, sessionId } = await h.open(`${ordinary}/start`);
+      const second = (await h.cdp.send('Target.attachToTarget', { targetId, flatten: true }))
+        .sessionId;
+      const seen = [];
+      const crossed = [];
+      const off = h.cdp.on(async (e) => {
+        if (e.method !== 'Fetch.requestPaused' || !e.params.request.url.includes('n=both')) return;
+        const who = e.sessionId === sessionId ? 'first' : 'second';
+        const stage = e.params.responseStatusCode === undefined ? 'request' : 'response';
+        const other = seen.find((entry) => entry.who !== who);
+        seen.push({ who, stage, id: e.params.requestId });
+        if (other) {
+          const forged = await h.attempt(
+            'Fetch.continueRequest',
+            { requestId: other.id },
+            e.sessionId
+          );
+          crossed.push(Boolean(forged.error));
+        }
+        await h.attempt('Fetch.continueRequest', { requestId: e.params.requestId }, e.sessionId);
+      });
+      const patterns = [
+        { urlPattern: '*n=both*', requestStage: 'Request' },
+        { urlPattern: '*n=both*', requestStage: 'Response' },
+      ];
+      for (const session of [sessionId, second])
+        await h.cdp.send('Fetch.enable', { patterns }, session);
+      const status = await h.evaluate(
+        sessionId,
+        `fetch('${ordinary}/data?n=both').then((r) => r.status, () => 'error')`
+      );
+      off();
+      await h.close(targetId);
+      return { status, seen, crossed };
+    }, ordinary);
+    assert.equal(answer.status, 200);
+    assert.deepEqual(
+      answer.seen.map(({ who, stage }) => `${who}:${stage}`),
+      ['second:request', 'first:request', 'first:response', 'second:response']
+    );
+    const ids = (who) => [...new Set(answer.seen.filter((e) => e.who === who).map((e) => e.id))];
+    assert.equal(ids('first').length, 1, 'one requestId per session across stages');
+    assert.equal(ids('second').length, 1, 'one requestId per session across stages');
+    assert.notEqual(ids('first')[0], ids('second')[0]);
+    assert.deepEqual(answer.crossed, [true, true, true], "another session's requestId is refused");
   });
 }
 
