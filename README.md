@@ -72,6 +72,8 @@ Most programs don't call these directly: seven's [browser automation](https://gi
 
 For screenshots, PDFs and screencasts that must match a known frame layout, call `sliccExtension.frames(tabId)` and pass its `revision` and `rootLoaderId` as a fourth argument, `{ framesRevision, rootLoaderId }`. If the tab's frames change in between, the command is refused with `slicc: refused: frames revision moved` instead of capturing a different page.
 
+To tell whether an event arrived live under such a layout, call `await sliccExtension.cdp.enableArrivals()` once; then `sliccExtension.cdp.arrival(event)`, `fence(tabId, inventory, since)` with the unchanged object `frames()` returned, `onMoved(listener)`, `live(record)` and `onRetired(listener)` report it without changing the events themselves (`sliccExtension.cdp.arrivals` is `1` when available).
+
 ### Adobe sign-in
 
 `sliccExtension.signIn({ clientId, scopes, imsEnvironment })` signs in to Adobe IMS with `chrome.identity.launchWebAuthFlow` and resolves with the token. Seven's own sign-in popup opens on `about:blank#slicc-sign-in-<nonce>`, and the debugger lists it under that exact URL, so seven can find it and keep automation away from it.
