@@ -10,6 +10,7 @@ if (typeof URL.canParse !== 'function') {
 }
 
 import { DebuggerGate, debuggerDomain, FrameWitnessMoved } from './debugger.js';
+import { debuggerRescue } from './debugger-rescue.js';
 import {
   childFramesProtected,
   confirmRecovery,
@@ -1273,7 +1274,18 @@ class Connection {
         sessionId,
       });
     }
-    if (owned) void this.api.debugger.detach({ tabId }).catch(() => undefined);
+    if (owned) void this.unattach(tabId).catch(() => undefined);
+  }
+
+  unattach(tabId) {
+    const rescue = debuggerRescue(this.api);
+    const detaching = Promise.resolve(this.api.debugger.detach({ tabId }));
+    detaching.then(
+      () => rescue.unclaim(tabId, this),
+      (error) =>
+        /not attached|No tab with id/i.test(String(error?.message)) && rescue.unclaim(tabId, this)
+    );
+    return detaching;
   }
 
   async applyFetch(tabId) {
@@ -1396,7 +1408,7 @@ class Connection {
       });
     }
     if (owned) {
-      await bounded(this.api.debugger.detach({ tabId }), 5000, 'detach').catch(() => undefined);
+      await bounded(this.unattach(tabId), 5000, 'detach').catch(() => undefined);
     }
     await bounded(this.api.tabs.remove(tabId), 10000, 'Target.closeTarget');
     return { success: true };
@@ -1416,7 +1428,7 @@ class Connection {
   async abortAttach(tabId) {
     await this.send(tabId, 'Fetch.disable', {}).catch(() => undefined);
     this.forget(tabId);
-    await bounded(this.api.debugger.detach({ tabId }), 5000, 'detach').catch(() => undefined);
+    await bounded(this.unattach(tabId), 5000, 'detach').catch(() => undefined);
   }
 
   async inventory(tabId, tab) {
@@ -1654,11 +1666,11 @@ class Connection {
     let created = false;
     if (!tab) {
       if (!this.state.ownedTabs.has(tabId)) {
-        await bounded(
-          this.api.debugger.attach({ tabId }, '1.3'),
-          10000,
-          'Target.attachToTarget'
-        ).catch((error) => {
+        const rescue = debuggerRescue(this.api);
+        await rescue.claim(tabId, this);
+        const attaching = Promise.resolve(this.api.debugger.attach({ tabId }, '1.3'));
+        attaching.catch(() => rescue.unclaim(tabId, this));
+        await bounded(attaching, 10000, 'Target.attachToTarget').catch((error) => {
           if (foreignFrame(error)) throw new Error(EXTENSION_FRAME);
           throw error;
         });
@@ -1855,7 +1867,7 @@ class Connection {
     const owned = this.state.ownedTabs.has(tabId);
     this.forget(tabId);
     if (owned) {
-      await bounded(this.api.debugger.detach({ tabId }), 5000, 'detach').catch(() => undefined);
+      await bounded(this.unattach(tabId), 5000, 'detach').catch(() => undefined);
     }
     return {};
   }
@@ -4749,6 +4761,7 @@ class Connection {
   onDetach(source) {
     const tabId = source?.tabId;
     if (!this.state.tabs.has(tabId) && !this.state.ownedTabs.has(tabId)) return;
+    if (this.state.ownedTabs.has(tabId)) void debuggerRescue(this.api).unclaim(tabId, this);
     const sessions = this.sessionsOf(tabId);
     this.forget(tabId);
     for (const sessionId of sessions) {
@@ -4800,7 +4813,7 @@ class Connection {
     this.state.sessions.clear();
     for (const tabId of this.state.tabs.keys()) void this.debuggerGate.drop(tabId);
     this.state.tabs.clear();
-    for (const tabId of owned) this.api.debugger.detach({ tabId }).catch(() => undefined);
+    for (const tabId of owned) this.unattach(tabId).catch(() => undefined);
   }
 
   handle(message) {

@@ -580,7 +580,7 @@ test('arrivals in Chrome: after the service worker restarts, nothing issued befo
     stopped = (await workers()).length === 0;
     if (!stopped) await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  const out = await page.evaluate(async (url) => {
+  const out = await page.evaluate(async () => {
     const { tabId, targetId, proof, w0, event } = globalThis.before;
     const retired = await h.until(() => arr.state.retired > 0);
     const dead = [arr.cdp.live(proof), arr.cdp.live(w0), arr.cdp.live(event)];
@@ -595,10 +595,9 @@ test('arrivals in Chrome: after the service worker restarts, nothing issued befo
       [{ revision: proof.revision, rootLoaderId: proof.rootLoaderId }, undefined],
     ])
       local.push((await arr.outcome(arr.cdp.fence(tabId, record, since))).error);
-    const closed = await h.attempt('Target.closeTarget', { targetId });
-    const reopened = await h.open(url);
-    const nextTab = Number(reopened.targetId);
-    const attached = { sessionId: reopened.sessionId };
+    const reattached = await h.attempt('Target.attachToTarget', { targetId, flatten: true });
+    const nextTab = tabId;
+    const attached = { sessionId: reattached.result?.sessionId };
     const current = await arr.proof(nextTab);
     const unopted = (await arr.outcome(arr.cdp.fence(nextTab, current))).error;
     await arr.cdp.enableArrivals();
@@ -610,7 +609,7 @@ test('arrivals in Chrome: after the service worker restarts, nothing issued befo
       arr.cdp.live(proof),
       arr.cdp.arrival(event) ?? null,
     ];
-    await h.close(reopened.targetId);
+    const closed = await h.attempt('Target.closeTarget', { targetId });
     return {
       closed: closed.error ?? null,
       retired: Boolean(retired) && arr.state.retired,
@@ -627,7 +626,7 @@ test('arrivals in Chrome: after the service worker restarts, nothing issued befo
       },
       stale,
     };
-  }, `${url}&after=restart`);
+  });
   t.diagnostic(JSON.stringify({ stopped, ...out }));
   assert.deepEqual(old.live, [true, true, true]);
   assert.equal(old.stamped, true);
