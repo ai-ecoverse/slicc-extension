@@ -550,6 +550,35 @@ function outgoing(message, params) {
   return params;
 }
 
+const observed = {
+  pauses: { first: 0, handoff: 0 },
+  sessionsAtPause: { one: 0, two: 0, more: 0 },
+  continues: {
+    received: 0,
+    ok: 0,
+    unknownRequest: 0,
+    notOwner: 0,
+    alreadyClaimed: 0,
+    chromeUnknown: 0,
+    protected: 0,
+    noSession: 0,
+    detached: 0,
+    unsettled: 0,
+    other: 0,
+  },
+};
+globalThis.__sliccObserved = observed;
+
+function observeFailure(error) {
+  const text = String(error?.message ?? error);
+  if (text === UNSEEN) return;
+  if (text === protectedRules.refusal) observed.continues.protected += 1;
+  else if (text.startsWith('No tab attached')) observed.continues.noSession += 1;
+  else if (text === 'Target detached') observed.continues.detached += 1;
+  else if (text === UNSETTLED || text === UNANSWERED) observed.continues.unsettled += 1;
+  else observed.continues.other += 1;
+}
+
 class Connection {
   constructor(port, api) {
     this.port = port;
@@ -1889,6 +1918,7 @@ class Connection {
     if (next !== undefined) {
       entry.owner = next;
       entry.claimed = false;
+      observed.pauses.handoff += 1;
       this.post(
         { method: entry.method, params: entry.params, sessionId: next },
         entry.method,
@@ -1987,7 +2017,8 @@ class Connection {
       tab.requests.get(params?.networkId) === true ||
       headersNameProtected(params.responseHeaders, anyProtected, url);
     if (named && typeof params.networkId === 'string') tab.requests.set(params.networkId, true);
-    const [first] = this.candidates(tabId, params);
+    const matched = this.candidates(tabId, params);
+    const [first] = matched;
     if (first === undefined) {
       if (method === 'Fetch.authRequired') {
         await this.send(tabId, 'Fetch.continueWithAuth', {
@@ -2006,6 +2037,8 @@ class Connection {
       named,
       arrival: this.later(arrival),
     });
+    observed.pauses.first += 1;
+    observed.sessionsAtPause[['one', 'two'][matched.length - 1] ?? 'more'] += 1;
     this.post({ method, params, sessionId: first }, method, undefined, arrival);
   }
 
@@ -2196,7 +2229,14 @@ class Connection {
 
   checkPaused(tab, method, params, sessionId) {
     const entry = tab.paused.get(textOf(params.requestId));
-    if (!entry || entry.owner !== sessionId || entry.claimed) throw new Error(UNSEEN);
+    if (!entry || entry.owner !== sessionId || entry.claimed) {
+      if (method === 'Fetch.continueRequest') {
+        if (!entry) observed.continues.unknownRequest += 1;
+        else if (entry.owner !== sessionId) observed.continues.notOwner += 1;
+        else observed.continues.alreadyClaimed += 1;
+      }
+      throw new Error(UNSEEN);
+    }
     if (FETCH_ANSWERS.has(method) && headersProtected(params, requestUrl(entry.params))) refusal();
     if (FETCH_READS.has(method)) {
       if (entry.named) refusal();
@@ -2471,6 +2511,7 @@ class Connection {
       return (await this.send(tabId, method, params)) ?? {};
     } catch (error) {
       if (/Invalid InterceptionId|not found|No such request/i.test(String(error?.message))) {
+        if (method === 'Fetch.continueRequest') observed.continues.chromeUnknown += 1;
         throw new Error(UNSEEN);
       }
       throw error;
@@ -4762,6 +4803,8 @@ class Connection {
 
   async run(message) {
     const holder = {};
+    const watched = message.method === 'Fetch.continueRequest';
+    if (watched) observed.continues.received += 1;
     try {
       const result = await this.dispatch(message, holder);
       const claim = holder.claim;
@@ -4770,8 +4813,10 @@ class Connection {
         throw new LeaseMoved(WITHHELD);
       }
       if (claim?.cast) claim.cast.published = true;
+      if (watched) observed.continues.ok += 1;
       this.post({ id: message.id, result }, message.method);
     } catch (error) {
+      if (watched) observeFailure(error);
       if (holder.claim?.cast && !holder.claim.cast.published) this.discard(holder.claim);
       this.post({
         id: message.id,
