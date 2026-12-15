@@ -23,6 +23,7 @@ export async function launch({
   plain = [],
   plainPorts = [80],
   hosts = [],
+  rules: extra = [],
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'slicc-extension-'));
   const copy = await copies(['extension/', 'test/integration/fixture-extension/']);
@@ -61,6 +62,7 @@ export async function launch({
     `MAP next.test 127.0.0.1:${remote.port}`,
     `MAP hsts.dev 127.0.0.1:${remote.port}`,
     `MAP ims-na1.adobelogin.com 127.0.0.1:${adobe.port}`,
+    ...extra,
   ].join(', ');
   const chrome = await start({
     roots: [['/', 'test/integration/page/']],
@@ -119,6 +121,7 @@ export async function launch({
 
   return {
     url: chrome.url,
+    profile: chrome.profile,
     site,
     cdp: chrome.cdp,
     upstream: remote,
