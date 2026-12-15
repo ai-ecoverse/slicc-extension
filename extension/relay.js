@@ -61,6 +61,12 @@ function framebuster(page, frames, id, request) {
 }
 
 function serve(page) {
+  const ASKED = {
+    privateFrames: 'slicc: refused: frame list disconnected',
+    privateArrivals: 'slicc: refused: arrivals disconnected',
+    privateFence: 'slicc: refused: arrivals disconnected',
+  };
+  const PASSED = [...Object.keys(ASKED), 'privateArrival', 'privateMoved'];
   const open = new Map();
   const frames = new Map();
   let cdpPort;
@@ -69,7 +75,7 @@ function serve(page) {
     const worker = chrome.runtime.connect({ name: 'slicc-fetch' });
     cdpPort = worker;
     worker.onMessage.addListener((message) =>
-      page.postMessage(message.privateFrames ? message : { cdp: message })
+      page.postMessage(PASSED.some((key) => message[key]) ? message : { cdp: message })
     );
     worker.onDisconnect.addListener(() => {
       if (cdpPort !== worker) return;
@@ -80,16 +86,12 @@ function serve(page) {
   }
   page.onmessage = ({ data }) => {
     const { id } = data;
-    if (data.privateFrames) {
+    const asked = Object.keys(ASKED).find((key) => data[key]);
+    if (asked) {
       try {
-        cdpWorker().postMessage({ privateFrames: data.privateFrames });
+        cdpWorker().postMessage({ [asked]: data[asked] });
       } catch {
-        page.postMessage({
-          privateFrames: {
-            id: data.privateFrames.id,
-            error: 'slicc: refused: frame list disconnected',
-          },
-        });
+        page.postMessage({ [asked]: { id: data[asked].id, error: ASKED[asked] } });
       }
       return;
     }

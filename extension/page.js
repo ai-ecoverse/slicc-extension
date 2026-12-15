@@ -13,7 +13,40 @@
   const bodiless = new Set([101, 103, 204, 205, 304]);
   const modes = ['follow', 'error', 'manual'];
   const stages = ['not-dispatched', 'result-withheld'];
+  const wire = Object.freeze({
+    arrivals: 'privateArrivals',
+    arrival: 'privateArrival',
+    fence: 'privateFence',
+    moved: 'privateMoved',
+  });
+  const unissued = 'slicc: refused: proof not issued on this connection';
+  const arrivals = new WeakMap();
+  const issued = new WeakMap();
+  const born = new WeakMap();
+  const movedListeners = new Set();
+  const retiredListeners = new Set();
+  let generation = { retired: false, token: Object.freeze({}) };
   let next = 0;
+
+  function current() {
+    if (generation.retired) generation = { retired: false, token: Object.freeze({}) };
+    return generation;
+  }
+
+  function retire() {
+    if (generation.retired) return;
+    generation.retired = true;
+    for (const listener of retiredListeners) {
+      try {
+        listener(generation.token);
+      } catch {}
+    }
+  }
+
+  function live(record) {
+    const owner = issued.get(record) ?? born.get(record);
+    return owner === generation && !owner.retired;
+  }
 
   function deliver(message) {
     if (typeof message.id === 'number' && pending.has(message.id)) {
@@ -24,6 +57,7 @@
       return;
     }
     if (typeof message.id !== 'number' && message.error) {
+      retire();
       for (const { reject } of pending.values()) reject(new Error(message.error));
       pending.clear();
       return;
@@ -43,12 +77,88 @@
       if (pending.has(data.privateFrames.id)) deliver(data.privateFrames);
       return;
     }
+    if (data[wire.arrivals] || data[wire.fence]) {
+      const reply = data[wire.arrivals] ?? data[wire.fence];
+      if (pending.has(reply.id)) deliver(reply);
+      return;
+    }
+    if (data[wire.arrival]) {
+      const { arrival, event } = data[wire.arrival];
+      if (event === null || typeof event !== 'object' || typeof event.method !== 'string') return;
+      arrivals.set(event, stamp(arrival));
+      born.set(event, generation);
+      deliver(event);
+      return;
+    }
+    if (data[wire.moved]) {
+      moved(data[wire.moved]);
+      return;
+    }
     if (data.cdp) {
+      if (typeof data.cdp.method === 'string') born.set(data.cdp, generation);
       deliver(data.cdp);
       return;
     }
     open.get(data.id)?.(data);
   };
+
+  function clock(value) {
+    return Number.isSafeInteger(value) ? value : null;
+  }
+
+  function stamp(arrival) {
+    return Object.freeze({
+      fresh: arrival?.fresh === true,
+      framesRevision: clock(arrival?.framesRevision),
+      rootLoaderId: typeof arrival?.rootLoaderId === 'string' ? arrival.rootLoaderId : null,
+      ingress: clock(arrival?.ingress),
+    });
+  }
+
+  function moved(record) {
+    const notice = Object.freeze({
+      tabId: record.tabId,
+      framesRevision: clock(record.framesRevision),
+      ingress: clock(record.ingress),
+      lost: record.lost === true,
+    });
+    for (const listener of movedListeners) {
+      try {
+        listener(notice);
+      } catch {}
+    }
+  }
+
+  function ask(key, body) {
+    const id = ++next;
+    const owner = current();
+    return new Promise((resolve, reject) => {
+      pending.set(id, {
+        resolve: (result) => {
+          issued.set(result, owner);
+          resolve(result);
+        },
+        reject,
+      });
+      port1.postMessage({ [key]: { id, ...body } });
+    });
+  }
+
+  function enableArrivals() {
+    return ask(wire.arrivals, {});
+  }
+
+  function fence(tabId, record, since) {
+    if (!live(record) || (since !== undefined && !Number.isSafeInteger(since)))
+      return Promise.reject(new Error(unissued));
+    const body = {
+      tabId,
+      framesRevision: 'framesRevision' in record ? record.framesRevision : record.revision,
+      rootLoaderId: record.rootLoaderId,
+    };
+    if (since !== undefined) body.since = since;
+    return ask(wire.fence, body);
+  }
   postMessage({ type: 'slicc-extension:port' }, location.origin, [port2]);
 
   function receive(id, signal, resolve, reject) {
@@ -142,6 +252,7 @@
   }
 
   function send(method, params, sessionId, lease) {
+    current();
     const id = ++next;
     const command = { id, method };
     if (params !== undefined) command.params = params;
@@ -162,8 +273,15 @@
 
   function frames(tabId) {
     const id = ++next;
+    const owner = current();
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
+      pending.set(id, {
+        resolve: (result) => {
+          issued.set(result, owner);
+          resolve(result);
+        },
+        reject,
+      });
       port1.postMessage({ privateFrames: { id, tabId } });
     });
   }
@@ -254,10 +372,23 @@
       framebuster: Object.freeze({ version: 2, open: framebuster }),
       cdp: Object.freeze({
         framesLease: 1,
+        arrivals: 1,
         send,
         on(listener) {
           listeners.add(listener);
           return () => listeners.delete(listener);
+        },
+        enableArrivals,
+        arrival: (message) => (live(message) ? arrivals.get(message) : undefined),
+        fence,
+        live,
+        onRetired(listener) {
+          retiredListeners.add(listener);
+          return () => retiredListeners.delete(listener);
+        },
+        onMoved(listener) {
+          movedListeners.add(listener);
+          return () => movedListeners.delete(listener);
         },
       }),
     }),

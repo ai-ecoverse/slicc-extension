@@ -165,6 +165,16 @@ function nativeFailed(frame, errors) {
 }
 
 const LEASE_MOVED = 'slicc: refused: frames revision moved';
+const FRAMES_UNSETTLED = 'slicc: refused: unsettled frame list';
+const ARRIVALS_OFF = 'slicc: refused: arrivals are not enabled';
+const SESSIONS_CHANGED = 'slicc: refused: tab sessions changed';
+const UNISSUED = 'slicc: refused: proof not issued on this connection';
+const WIRE = Object.freeze({
+  arrivals: 'privateArrivals',
+  arrival: 'privateArrival',
+  fence: 'privateFence',
+  moved: 'privateMoved',
+});
 const NOT_DISPATCHED = 'not-dispatched';
 const WITHHELD = 'result-withheld';
 const LEASED = new Set([
@@ -560,6 +570,9 @@ class Connection {
       counter: 0,
     };
     this.closed = false;
+    this.arrivals = false;
+    this.replies = 0;
+    this.issued = new Map();
     this.frameTrees = new WeakMap();
     this.castFrames = new WeakMap();
     this.debuggerGate = new DebuggerGate(this);
@@ -588,7 +601,7 @@ class Connection {
     port.onDisconnect.addListener(this.shutdown);
   }
 
-  post(message, method = message.method, worker) {
+  post(message, method = message.method, worker, arrival) {
     if (this.closed) return;
     const tabId = this.state.sessions.get(message.sessionId)?.tabId;
     const tab = this.tabState(tabId);
@@ -628,11 +641,177 @@ class Connection {
     try {
       const shown = tab?.runtime.get(message.sessionId);
       if (!this.sessionEvent(tabId, tab, shown, message)) return;
-      this.port.postMessage(out);
+      this.port.postMessage(
+        this.arrivals && message.method ? this.stamped(tab, out, arrival, message.sessionId) : out
+      );
       if (message.method === 'Runtime.executionContextCreated') shown?.add(message.params.context);
     } catch {
       return undefined;
     }
+  }
+
+  stamped(tab, event, token, sessionId) {
+    return { [WIRE.arrival]: { arrival: this.arrivalRecord(tab, token, sessionId), event } };
+  }
+
+  arrivalRecord(tab, token, sessionId) {
+    if (!token) return { fresh: false, framesRevision: null, rootLoaderId: null, ingress: null };
+    const fresh = Boolean(
+      token.live &&
+        token.settled &&
+        tab === token.tab &&
+        this.state.tabs.get(token.tabId) === tab &&
+        tab.framesRevision === token.framesRevision &&
+        this.rootLoader(tab) === token.rootLoaderId &&
+        this.replies === token.replies &&
+        !token.delivered.has(sessionId)
+    );
+    if (token.live) token.delivered.add(sessionId);
+    this.issue(token.tabId, token.tab, token.framesRevision, token.rootLoaderId);
+    return {
+      fresh,
+      framesRevision: token.framesRevision,
+      rootLoaderId: token.rootLoaderId,
+      ingress: token.ingress,
+    };
+  }
+
+  arrive(tabId, tab) {
+    if (!this.arrivals || !tab) return undefined;
+    const ingress = nextRevision();
+    return {
+      tab,
+      tabId,
+      ingress,
+      framesRevision: tab.framesRevision,
+      rootLoaderId: this.rootLoader(tab) ?? null,
+      settled: this.placementSettled(tab),
+      replies: this.replies,
+      live: true,
+      delivered: new Set(),
+    };
+  }
+
+  later(token) {
+    return token && { ...token, live: false };
+  }
+
+  rootLoader(tab) {
+    return tab.documents.frames.get(tab.mainFrameId)?.loaderId;
+  }
+
+  placementSettled(tab) {
+    const gate = this.debuggerGate;
+    const targets = [...tab.debuggerChildInfo.values()]
+      .filter((info) => info.type === 'iframe')
+      .map((info) => info.target);
+    return Boolean(
+      tab.pageObserved &&
+        this.rootLoader(tab) &&
+        !tab.pendingFrames.size &&
+        !tab.debuggerFrameBlocks?.size &&
+        tab.debuggerChildInfo.size === tab.debuggerChildren.size &&
+        new Set(targets).size === targets.length &&
+        gate.knownChildren(tab) &&
+        this.realmsPlaced(tab) &&
+        ![...tab.documents.frames.values()].some((frame) => gate.frameBlocked(frame))
+    );
+  }
+
+  realmsPlaced(tab) {
+    const shown = [...tab.worlds.ids.values()].filter(
+      (entry) => !entry.hidden || entry.context?.auxData?.isDefault === true
+    );
+    return (
+      shown.some(
+        (entry) =>
+          !entry.hidden &&
+          entry.context?.auxData?.isDefault === true &&
+          entry.context.auxData.frameId === tab.mainFrameId
+      ) &&
+      shown.every((entry) => {
+        if (entry.hidden) return false;
+        const context = entry.context;
+        const document = tab.documents.contexts.get(context?.id);
+        const frame = tab.documents.frames.get(context?.auxData?.frameId);
+        return Boolean(
+          context?.uniqueId &&
+            document &&
+            frame &&
+            document.uniqueId === context.uniqueId &&
+            document.loaderId === frame.loaderId
+        );
+      })
+    );
+  }
+
+  moved(tabId, tab, lost) {
+    if (!this.arrivals || this.closed) return undefined;
+    const ingress = nextRevision();
+    try {
+      this.port.postMessage({
+        [WIRE.moved]: { tabId, framesRevision: tab.framesRevision, ingress, lost },
+      });
+    } catch {}
+    return ingress;
+  }
+
+  sessionsChanged(tabId, tab) {
+    const ingress = this.moved(tabId, tab, true);
+    if (ingress !== undefined) tab.sessionChange = ingress;
+  }
+
+  fence({ tabId, framesRevision, rootLoaderId, since }) {
+    if (!this.arrivals || this.closed) throw new Error(ARRIVALS_OFF);
+    const tab = this.tabState(tabId);
+    if (
+      !tab ||
+      !Number.isSafeInteger(framesRevision) ||
+      tab.framesRevision !== framesRevision ||
+      typeof rootLoaderId !== 'string' ||
+      this.rootLoader(tab) !== rootLoaderId
+    )
+      throw new Error(LEASE_MOVED);
+    if (!this.issuedTo(tabId, tab, framesRevision, rootLoaderId)) throw new Error(UNISSUED);
+    if (since !== undefined && (!Number.isSafeInteger(since) || tab.sessionChange > since))
+      throw new Error(SESSIONS_CHANGED);
+    if (!this.placementSettled(tab)) throw new Error(FRAMES_UNSETTLED);
+    return { framesRevision, rootLoaderId, ingress: nextRevision() };
+  }
+
+  issue(tabId, tab, framesRevision, rootLoaderId) {
+    if (this.state.tabs.get(tabId) !== tab || typeof rootLoaderId !== 'string') return;
+    let entry = this.issued.get(tabId);
+    if (entry?.tab !== tab) {
+      entry = { tab, proofs: new Set() };
+      this.issued.set(tabId, entry);
+    }
+    keep(entry.proofs, `${framesRevision} ${rootLoaderId}`);
+  }
+
+  issuedReply(tabId, reply) {
+    this.issue(tabId, this.tabState(tabId), reply.revision, reply.rootLoaderId);
+    return reply;
+  }
+
+  issuedTo(tabId, tab, framesRevision, rootLoaderId) {
+    const entry = this.issued.get(tabId);
+    return entry?.tab === tab && entry.proofs.has(`${framesRevision} ${rootLoaderId}`);
+  }
+
+  inventoryCurrent(tabId, result) {
+    const tab = this.tabState(tabId);
+    if (
+      !tab ||
+      this.closed ||
+      tab.framesRevision !== result.framesRevision ||
+      this.rootLoader(tab) !== result.rootLoaderId
+    )
+      return false;
+    if (tab.framesLease?.revision !== tab.framesRevision) return true;
+    if (tab.framesLease.key === nativeKey(result.frames)) return true;
+    this.framesMoved(tabId, tab);
+    return false;
   }
 
   sessionEvent(tabId, tab, shown, { method, params, sessionId }) {
@@ -1076,6 +1255,8 @@ class Connection {
     if (tab) for (const sessionId of tab.sessions) this.state.sessions.delete(sessionId);
     this.state.tabs.delete(tabId);
     this.state.ownedTabs.delete(tabId);
+    this.issued.delete(tabId);
+    if (tab) this.moved(tabId, tab, true);
   }
 
   release(tabId) {
@@ -1620,6 +1801,7 @@ class Connection {
     this.state.cut.delete(sessionId);
     this.state.sessions.set(sessionId, { tabId, patterns: null, auth: false, losses: 0 });
     tab.sessions.add(sessionId);
+    this.sessionsChanged(tabId, tab);
     this.state.seen.add(tabId);
     this.post({
       method: 'Target.attachedToTarget',
@@ -1665,6 +1847,7 @@ class Connection {
     tab?.runtime.delete(sessionId);
     tab?.logs.detach(sessionId);
     if (tab && tab.sessions.size > 0) {
+      this.sessionsChanged(tabId, tab);
       await bounded(this.settlePaused(tabId, sessionId), 5000, 'detach').catch(() => undefined);
       await bounded(this.applyFetch(tabId), 5000, 'detach').catch(() => undefined);
       return {};
@@ -1706,7 +1889,12 @@ class Connection {
     if (next !== undefined) {
       entry.owner = next;
       entry.claimed = false;
-      this.post({ method: entry.method, params: entry.params, sessionId: next });
+      this.post(
+        { method: entry.method, params: entry.params, sessionId: next },
+        entry.method,
+        undefined,
+        entry.arrival
+      );
       return;
     }
     tab.paused.delete(requestId);
@@ -1751,7 +1939,7 @@ class Connection {
     return {};
   }
 
-  async onPaused(tabId, method, params) {
+  async onPaused(tabId, method, params, arrival) {
     const tab = this.tabState(tabId);
     if (!tab) return;
     const requestId = textOf(params?.requestId);
@@ -1811,8 +1999,14 @@ class Connection {
       await this.send(tabId, 'Fetch.continueRequest', { requestId }).catch(() => undefined);
       return;
     }
-    tab.paused.set(requestId, { owner: first, params, method, named });
-    this.post({ method, params, sessionId: first });
+    tab.paused.set(requestId, {
+      owner: first,
+      params,
+      method,
+      named,
+      arrival: this.later(arrival),
+    });
+    this.post({ method, params, sessionId: first }, method, undefined, arrival);
   }
 
   frameProtected(tab, frameId) {
@@ -2812,7 +3006,7 @@ class Connection {
     return tab.requests.get(id);
   }
 
-  broadcast(tabId, method, params) {
+  broadcast(tabId, method, params, arrival) {
     const tab = this.tabState(tabId);
     const runtime = method.startsWith('Runtime.');
     if (method === 'Page.screencastFrame' && tab && this.castWithheld(tabId, tab, params)) return;
@@ -2822,11 +3016,11 @@ class Connection {
       if (runtime && !tab?.runtime.has(sessionId)) continue;
       if (method.startsWith('Page.') && !tab?.page.has(sessionId)) continue;
       if (method === 'Page.lifecycleEvent' && !tab?.lifecycle.has(sessionId)) continue;
-      this.post({ method, params, sessionId });
+      this.post({ method, params, sessionId }, method, undefined, arrival);
     }
   }
 
-  hop(tabId, tab, method, p) {
+  hop(tabId, tab, method, p, arrival) {
     if (method !== 'Network.requestWillBeSent' || typeof p.requestId !== 'string') return false;
     const from = textOf(p.redirectResponse?.url);
     if (!from || urlProtected(guard, from) || !urlProtected(guard, textOf(p.request?.url))) {
@@ -2841,18 +3035,23 @@ class Connection {
     if (tab.hops.size > 500) tab.hops.delete(tab.hops.keys().next().value);
     const out = stripProtectedCookies(guard, p);
     const redirect = withoutSetCookie(out.redirectResponse);
-    this.broadcast(tabId, method, {
-      ...out,
-      request: { ...out.request, headers: withoutCookieHeaders(out.request?.headers) },
-      redirectResponse: {
-        ...redirect,
-        requestHeaders: withoutCookieHeaders(redirect.requestHeaders),
+    this.broadcast(
+      tabId,
+      method,
+      {
+        ...out,
+        request: { ...out.request, headers: withoutCookieHeaders(out.request?.headers) },
+        redirectResponse: {
+          ...redirect,
+          requestHeaders: withoutCookieHeaders(redirect.requestHeaders),
+        },
       },
-    });
+      arrival
+    );
     return true;
   }
 
-  redirectExtra(tabId, tab, method, params, known) {
+  redirectExtra(tabId, tab, method, params, known, arrival) {
     if (method !== 'Network.responseReceivedExtraInfo') return false;
     if (!REDIRECTS.has(params.statusCode) || typeof params.requestId !== 'string') return false;
     const id = params.requestId;
@@ -2861,7 +3060,7 @@ class Connection {
     if (known !== false ? !awaited : !named) return false;
     tab.hops.set(id, 'done');
     tab.requests.set(id, true);
-    this.broadcast(tabId, method, withoutSetCookie(stripProtectedCookies(guard, params)));
+    this.broadcast(tabId, method, withoutSetCookie(stripProtectedCookies(guard, params)), arrival);
     return true;
   }
 
@@ -2911,7 +3110,7 @@ class Connection {
     for (const child of tree?.childFrames ?? []) this.rememberParents(tab, child, id || parentId);
   }
 
-  holdChildDocument(tab, method, params) {
+  holdChildDocument(tab, method, params, arrival) {
     if (method !== 'Network.responseReceived' || params?.type !== 'Document') return false;
     const frameId = textOf(params.frameId);
     if (!frameId || this.isMain(tab, frameId) || !tab.pendingFrames.has(frameId)) return false;
@@ -2928,6 +3127,7 @@ class Connection {
       at: Date.now(),
       requestId: typeof params.requestId === 'string' ? params.requestId : undefined,
       loaderId: textOf(params.loaderId),
+      arrival: this.later(arrival),
     });
     return true;
   }
@@ -2952,7 +3152,7 @@ class Connection {
       this.dropHeldDocument(tab, frameId, held);
       return;
     }
-    this.deliver(tabId, tab, 'Network.responseReceived', held.params);
+    this.deliver(tabId, tab, 'Network.responseReceived', held.params, held.arrival);
   }
 
   unownedPayload(tab, method, id) {
@@ -2977,10 +3177,10 @@ class Connection {
     return out;
   }
 
-  deliver(tabId, tab, method, params) {
+  deliver(tabId, tab, method, params, arrival) {
     const id = typeof params?.requestId === 'string' ? params.requestId : undefined;
     const known = this.classify(tab, params);
-    if (this.redirectExtra(tabId, tab, method, params, known)) return;
+    if (this.redirectExtra(tabId, tab, method, params, known, arrival)) return;
     if (known === true) {
       tab.held.delete(id);
       return;
@@ -2996,13 +3196,13 @@ class Connection {
     }
     if (id !== undefined && method.endsWith('ExtraInfo') && !tab.settled.has(id)) {
       const held = tab.held.get(id) ?? [];
-      held.push([method, out]);
+      held.push([method, out, this.later(arrival)]);
       tab.held.set(id, held);
       if (tab.held.size > 500) tab.held.delete(tab.held.keys().next().value);
       return;
     }
     out = this.publicFrameEvent(tab, method, out);
-    this.broadcast(tabId, method, out);
+    this.broadcast(tabId, method, out, arrival);
     if (id !== undefined && SETTLES.has(method)) {
       if (
         method !== 'Network.responseReceived' &&
@@ -3016,7 +3216,7 @@ class Connection {
       if (known !== false) return;
       tab.settled.add(id);
       if (tab.settled.size > 5000) tab.settled.delete(tab.settled.values().next().value);
-      for (const [m, p] of held) this.broadcast(tabId, m, p);
+      for (const [m, p, a] of held) this.broadcast(tabId, m, p, a);
     }
   }
 
@@ -3342,13 +3542,14 @@ class Connection {
     const tab = this.touched(tabId, method, params);
     if (typeof source?.sessionId === 'string') return;
     if (!tab) return;
+    const arrival = this.arrive(tabId, tab);
     const input = params ?? {};
     if (method === 'Page.frameNavigated' && tab.settings.size)
       await this.recheckSettings(tabId, tab, input.frame);
     const frame = method === 'Page.frameNavigated' && input.frame;
     if (frame?.id) tab.residual.delete(frame.id);
-    if (frame?.id && needsOrigin(frame)) await this.onInheritingCommit(tabId, tab, input);
-    else await this.routeEvent(tabId, tab, method, input);
+    if (frame?.id && needsOrigin(frame)) await this.onInheritingCommit(tabId, tab, input, arrival);
+    else await this.routeEvent(tabId, tab, method, input, arrival);
     if (tab.missedRealms) await this.replayMissed(tabId, tab);
   }
 
@@ -3373,7 +3574,7 @@ class Connection {
     }
   }
 
-  async onInheritingCommit(tabId, tab, p) {
+  async onInheritingCommit(tabId, tab, p, arrival) {
     const frame = p.frame;
     tab.documents.frame(frame);
     tab.frames.set(frame.id, true);
@@ -3382,14 +3583,17 @@ class Connection {
     try {
       const securityOrigin = await this.frameOrigin(tabId, frame);
       if (tab.originRevision === revision)
-        await this.routeEvent(tabId, tab, 'Page.frameNavigated', {
-          ...p,
-          frame: { ...frame, securityOrigin },
-        });
+        await this.routeEvent(
+          tabId,
+          tab,
+          'Page.frameNavigated',
+          { ...p, frame: { ...frame, securityOrigin } },
+          arrival
+        );
     } catch {}
   }
 
-  projectFailedRead(tabId, tab, method, p) {
+  projectFailedRead(tabId, tab, method, p, arrival) {
     if (
       !sealedPayload(
         method,
@@ -3403,7 +3607,7 @@ class Connection {
       return false;
     if (typeof p.requestId === 'string') tab.requests.set(p.requestId, true);
     const projected = sealedEventParams(method, p);
-    if (projected) this.broadcast(tabId, method, projected);
+    if (projected) this.broadcast(tabId, method, projected, this.later(arrival));
     return true;
   }
 
@@ -3428,9 +3632,9 @@ class Connection {
     }
   }
 
-  async routeEvent(tabId, tab, method, p) {
+  async routeEvent(tabId, tab, method, p, arrival) {
     if (method === 'Page.screencastFrame') await this.castFrame(tabId, tab, p);
-    if (this.projectFailedRead(tabId, tab, method, p)) return;
+    if (this.projectFailedRead(tabId, tab, method, p, arrival)) return;
     if (['Network.loadingFinished', 'Network.loadingFailed'].includes(method)) {
       tab.networkStreams.end(textOf(p.requestId));
     }
@@ -3444,7 +3648,7 @@ class Connection {
     if (method === 'Fetch.requestPaused' || method === 'Fetch.authRequired') {
       if (p.resourceType === 'Document' && urlProtected(guard, requestUrl(p)))
         tab.ordinaryStarts.delete(p.frameId);
-      void this.onPaused(tabId, method, p).catch(() => undefined);
+      void this.onPaused(tabId, method, p, arrival).catch(() => undefined);
       return;
     }
     if (method.startsWith('Target.')) {
@@ -3456,13 +3660,13 @@ class Connection {
       this.classify(tab, p);
     }
     if (tab.wake.hides(method, p) || this.unownedPayload(tab, method, p.requestId)) return;
-    if (this.hop(tabId, tab, method, p)) return;
+    if (this.hop(tabId, tab, method, p, arrival)) return;
     const previousLoader = tab.attachRoot?.loaderId;
     const watched = this.watch(tabId, tab, method, p);
     this.debuggerGate.revoke(tabId);
     const recovery = this.afterWatch(tabId, tab, method, p, watched, previousLoader);
     if (recovery !== undefined) await recovery;
-    return this.publishEvent(tabId, tab, method, p, watched);
+    return this.publishEvent(tabId, tab, method, p, watched, undefined, arrival);
   }
 
   placeRealm(tab, context, tree, revision) {
@@ -3512,15 +3716,27 @@ class Connection {
     return world;
   }
 
-  async publishEvent(tabId, tab, method, p, watched, replay) {
-    if (PAGE_LOGS.has(method)) return this.publishLog(tabId, tab, method, p);
+  async publishEvent(tabId, tab, method, p, watched, replay, arrival) {
+    const live = replay ? undefined : arrival;
+    if (PAGE_LOGS.has(method)) return this.publishLog(tabId, tab, method, p, live);
     const notice =
       method === 'Runtime.executionContextCreated' && tab.worlds.ids.get(p.context?.id)?.replacing;
+    const token = notice ? this.later(live) : live;
     const id = notice ? p.context.id : realmEventId(method, p);
     const realm = replay ?? (id !== undefined && this.eventRealm(tab, id));
     if (id !== undefined && !realm) return;
     const work = (before) => {
-      const publish = () => this.publishReady(tabId, tab, method, p, watched, realm, before);
+      const publish = (held) =>
+        this.publishReady(
+          tabId,
+          tab,
+          method,
+          p,
+          watched,
+          realm,
+          before,
+          held ? this.later(token) : token
+        );
       return notice
         ? this.retryMovedNotice(tabId, tab, realm, publish)
         : this.afterSetup(tabId, tab, method, publish);
@@ -3575,7 +3791,7 @@ class Connection {
     const pending = tab.subscriptionCheck;
     if (pending && (!sealsEvents(tab) || worker) && holdSetupEvent(method)) {
       return orderedSetupEvent(pending, async () => {
-        if (await this.setupAllows(tabId, tab, pending)) return publish();
+        if (await this.setupAllows(tabId, tab, pending)) return publish(true);
       });
     }
     return publish();
@@ -3658,12 +3874,14 @@ class Connection {
     return realm.document;
   }
 
-  async publishReady(tabId, tab, method, p, watched, realm, before) {
+  async publishReady(tabId, tab, method, p, watched, realm, before, arrival) {
     const revision = tab.originRevision;
     const unlocking = tab.unlocking;
+    let live = arrival;
     if (unlocking && sealedContentEvent(method)) {
       await unlocking;
       if (this.tabState(tabId) !== tab || tab.originRevision !== revision) return;
+      live = this.later(arrival);
     }
     if (debuggerDomain(method)) {
       await this.debuggerGate.event(tabId, method, p);
@@ -3675,11 +3893,11 @@ class Connection {
     }
     if (profiled(method) && tab.worlds.foreign) return;
     const replacing = realm?.replacing;
-    if (!replacing && this.fenceEvent(tabId, tab, method, p)) return;
-    return this.publishContent(tabId, tab, method, p, realm, revision, before, replacing);
+    if (!replacing && this.fenceEvent(tabId, tab, method, p, live)) return;
+    return this.publishContent(tabId, tab, method, p, realm, revision, before, replacing, live);
   }
 
-  publishLog(tabId, tab, method, p) {
+  publishLog(tabId, tab, method, p, ingress) {
     const domain = method === 'Log.entryAdded' ? tab.logs.Log : tab.logs.Console;
     const recipients = domain.recipients();
     if (!recipients.length) return;
@@ -3717,7 +3935,8 @@ class Connection {
     if (!release) return;
     const required = new Set();
     const arrival = attributed || this.logFrames(tab, required);
-    const publish = async (before) => {
+    const publish = async (before, held) => {
+      const token = held || recovery ? this.later(ingress) : ingress;
       if (before) await before;
       if (recovery) await recovery;
       if (
@@ -3730,11 +3949,11 @@ class Connection {
       tab.worlds.learn(p);
       for (const [sessionId, generation] of recipients) {
         if (domain.clients.get(sessionId) === generation && tab.sessions.has(sessionId))
-          this.post({ method, params: p, sessionId }, method, worker);
+          this.post({ method, params: p, sessionId }, method, worker, token);
       }
     };
     return inRealmOrder(tab.logs, (before) =>
-      this.afterSetup(tabId, tab, method, () => publish(before), worker)
+      this.afterSetup(tabId, tab, method, (held) => publish(before, held), worker)
     ).finally(release);
   }
 
@@ -3857,9 +4076,9 @@ class Connection {
     return { document };
   }
 
-  async publishContent(tabId, tab, method, p, realm, revision, before, replacing) {
+  async publishContent(tabId, tab, method, p, realm, revision, before, replacing, arrival) {
     if (!replacing && !errorPageRead(method) && !sealedRead(method)) {
-      this.deliver(tabId, tab, method, p);
+      this.deliver(tabId, tab, method, p, arrival);
       return;
     }
     let checked = await this.contentChecks(tabId, tab, method, p, realm, revision, replacing);
@@ -3896,7 +4115,7 @@ class Connection {
       realm.replacing = false;
       if (this.fenceEvent(tabId, tab, method, p)) return;
     }
-    this.deliver(tabId, tab, method, p);
+    this.deliver(tabId, tab, method, p, replacing ? this.later(arrival) : arrival);
   }
 
   afterWatch(tabId, tab, method, p, watched, previousLoader) {
@@ -3907,11 +4126,11 @@ class Connection {
     }
   }
 
-  fenceEvent(tabId, tab, method, p) {
+  fenceEvent(tabId, tab, method, p, arrival) {
     if (tab.worlds.hides(p)) return true;
     const frameId = this.eventFrame(p);
     if (this.frameProtected(tab, frameId)) {
-      if (!this.holdChildDocument(tab, method, p) && typeof p.requestId === 'string') {
+      if (!this.holdChildDocument(tab, method, p, arrival) && typeof p.requestId === 'string') {
         this.noteOwner(tab, p.requestId, true);
         tab.requests.set(p.requestId, true);
         tab.held.delete(p.requestId);
@@ -4215,6 +4434,7 @@ class Connection {
 
   framesMoved(tabId, tab) {
     tab.framesRevision = nextRevision();
+    this.moved(tabId, tab, false);
     if (tab.cast?.lease) this.loseCast(tabId, tab, tab.cast);
   }
 
@@ -4393,11 +4613,12 @@ class Connection {
       tab.lostCasts.set(cast.session, cast);
       if (!this.closed) {
         try {
-          this.port.postMessage({
+          const event = {
             method: 'slicc.framesLeaseLost',
             params: { sessionId: cast.sessionId },
             sessionId: cast.sessionId,
-          });
+          };
+          this.port.postMessage(this.arrivals ? this.stamped(tab, event) : event);
         } catch {}
       }
     }
@@ -4585,19 +4806,52 @@ class Connection {
   handle(message) {
     if (message?.privateFrames && Number.isSafeInteger(message.privateFrames.id)) {
       const { id, tabId } = message.privateFrames;
+      const answer = (reply) => {
+        this.replies += 1;
+        this.port.postMessage({ privateFrames: { id, ...reply } });
+      };
       const task = this.frames(tabId, { errors: true })
         .then(
           (result) =>
-            this.port.postMessage({
-              privateFrames: { id, result: this.issueLease(tabId, result) },
-            }),
-          () =>
-            this.port.postMessage({
-              privateFrames: { id, error: 'slicc: refused: unsettled frame list' },
-            })
+            answer(
+              this.arrivals && !this.inventoryCurrent(tabId, result)
+                ? { error: FRAMES_UNSETTLED }
+                : { result: this.issuedReply(tabId, this.issueLease(tabId, result)) }
+            ),
+          () => answer({ error: FRAMES_UNSETTLED })
         )
         .catch(() => undefined);
       this.pending = Promise.all([this.pending, task]).then(() => undefined);
+      return true;
+    }
+    if (message?.[WIRE.arrivals] && Number.isSafeInteger(message[WIRE.arrivals].id)) {
+      this.arrivals = true;
+      try {
+        this.port.postMessage({
+          [WIRE.arrivals]: { id: message[WIRE.arrivals].id, result: { arrivals: 1 } },
+        });
+      } catch {}
+      return true;
+    }
+    if (message?.[WIRE.fence] && Number.isSafeInteger(message[WIRE.fence].id)) {
+      const request = message[WIRE.fence];
+      let reply;
+      try {
+        const result = this.fence(request);
+        this.issue(
+          request.tabId,
+          this.tabState(request.tabId),
+          result.framesRevision,
+          result.rootLoaderId
+        );
+        reply = { id: request.id, result };
+      } catch (error) {
+        reply = { id: request.id, error: String(error?.message ?? error) };
+      }
+      this.replies += 1;
+      try {
+        this.port.postMessage({ [WIRE.fence]: reply });
+      } catch {}
       return true;
     }
     if (!isCdp(message)) return false;
