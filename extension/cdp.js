@@ -72,6 +72,7 @@ import {
   errorUrlProtected,
   foreignFrame,
   frameIn,
+  frameLoaders,
   frameSets,
   framesKey,
   headersNameProtected,
@@ -100,11 +101,16 @@ import {
   requestUrl,
   resolveFrameOrigins,
   responseNamesProtected,
+  Sheets,
   sameDocument,
   scopedBinding,
   sealedEvent,
   sealedNodes,
   sealedRead,
+  sheetIds,
+  sheetList,
+  sheetMentions,
+  sheetScope,
   streamRead,
   stripProtectedCookies,
   treeNamesProtected,
@@ -1683,6 +1689,7 @@ class Connection {
         frames: new Map(),
         worlds: new Worlds(),
         documents: new DocumentBindings(),
+        sheets: new Sheets(),
         logs: new PageLogs(),
         pendingFrames: new Set(),
         startedFrames: new Set(),
@@ -2034,7 +2041,8 @@ class Connection {
       () => refusal()
     );
     await this.resolveTree(tabId, tree?.frameTree);
-    const frames = frameSets(tree?.frameTree, (frame) => this.frameHidden(tab, frame));
+    const hidden = (frame) => this.frameHidden(tab, frame);
+    const frames = frameSets(tree?.frameTree, hidden);
     if (frames.visible.size === 0) refusal();
     if (
       document &&
@@ -2044,7 +2052,7 @@ class Connection {
         frameContentProtected(tree.frameTree.frame))
     )
       refusal();
-    const seal = { ...frames, nodes: new Set() };
+    const seal = { ...frames, nodes: new Set(), loaders: frameLoaders(tree?.frameTree, hidden) };
     tab.seal = seal;
     if (frames.sealed.size === 0) return seal;
     if (typeof params.frameId === 'string' && !frames.visible.has(params.frameId)) refusal();
@@ -2057,12 +2065,35 @@ class Connection {
     seal.nodes = sealedNodes(snapshot, frames.visible);
     if (seal.nodes.size === 0) return seal;
     if (wholePage(method)) refusal();
+    if (method.startsWith('CSS.')) this.scopeSheets(tab, seal, method, params);
     const { backend, dom, objects } = nodeSelectors(params);
     const ids = [...backend];
-    for (const nodeId of dom) ids.push(await this.backendOf(tabId, { nodeId }, true));
+    const lookup = (nodeId) => this.backendOf(tabId, { nodeId }, true);
+    const styled = method.startsWith('CSS.');
+    for (const nodeId of dom)
+      ids.push(await (styled ? lookup(nodeId).catch(() => refusal()) : lookup(nodeId)));
     for (const objectId of objects) ids.push(await this.backendOf(tabId, { objectId }, false));
     if (ids.some((id) => seal.nodes.has(id))) refusal();
     return seal;
+  }
+
+  scopeSheets(tab, seal, method, params) {
+    const scope = sheetScope(method);
+    if (!scope || sealedRoot(tab)) refusal();
+    if (scope === 'frame' && !seal.loaders.has(params.frameId)) refusal();
+    if (scope !== 'sheet') return;
+    const ids = sheetIds(params);
+    const frameId = params.header === undefined ? undefined : params.header?.frameId;
+    if (params.header !== undefined && typeof frameId !== 'string') refusal();
+    if (ids.length === 0 || !ids.every((id) => tab.sheets.shown(id, seal.loaders, frameId)))
+      refusal();
+  }
+
+  sheetReply(tab, seal, method, result) {
+    if (sheetScope(method) === 'list')
+      return sheetList(method, result, (id) => tab.sheets.shown(id, seal.loaders));
+    if (sheetMentions(result, (id) => tab.sheets.withheld(id, seal.loaders))) refusal();
+    return result;
   }
 
   async backendOf(tabId, params, strict) {
@@ -2079,6 +2110,7 @@ class Connection {
     if (seal.sealed.size === 0) return result;
     this.cutNodes(tab, pruneSealed(result, seal));
     if (seal.nodes.size === 0) return result;
+    if (method.startsWith('CSS.')) result = this.sheetReply(tab, seal, method, result);
     if (seal.nodes.has(result.backendNodeId) || seal.sealed.has(result.frameId)) refusal();
     if (typeof result.nodeId === 'number') {
       if (seal.nodes.has(await this.backendOf(tabId, { nodeId: result.nodeId }, false))) refusal();
@@ -3556,6 +3588,7 @@ class Connection {
     if (!tab) return;
     const arrival = this.arrive(tabId, tab);
     const input = params ?? {};
+    tab.sheets.observe(method, input, tab.documents, (header) => this.mentions(header));
     if (method === 'Page.frameNavigated' && tab.settings.size)
       await this.recheckSettings(tabId, tab, input.frame);
     const frame = method === 'Page.frameNavigated' && input.frame;

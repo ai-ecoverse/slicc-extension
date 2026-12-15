@@ -546,11 +546,13 @@ export async function pages(tls) {
     if (pathname === '/shared-frame') {
       const n = searchParams.get('n') ?? '';
       const delay = Number(searchParams.get('delay') ?? 0);
-      const page = `<!doctype html><title>shared</title><p>top-${n}</p><iframe src="https://other.test/frame-body?who=plain&n=${n}"></iframe><iframe sandbox src="https://${searchParams.has('opaque') ? 'ordinary.test' : 'vault.sliccy.ai'}/frame-body?who=frame-secret&delay=${delay}&n=${n}"></iframe>`;
+      const page = `<!doctype html><title>shared</title><style>.top-${n} { color: blue }</style><p class="top-${n}">top-${n}</p><iframe src="https://other.test/frame-body?who=plain&n=${n}&styled"></iframe><iframe sandbox src="https://${searchParams.has('opaque') ? 'ordinary.test' : 'vault.sliccy.ai'}/frame-body?who=frame-secret&delay=${delay}&n=${n}&styled"></iframe>`;
       return response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page);
     }
     if (pathname === '/frame-body') {
-      const body = `<!doctype html><title>body</title><style>.${searchParams.get('who')}-${searchParams.get('n')} { color: red }</style><p>${searchParams.get('who')}-${searchParams.get('n')}</p>`;
+      const name = `${searchParams.get('who')}-${searchParams.get('n')}`;
+      const styled = searchParams.has('styled') ? ` class="${name}"` : '';
+      const body = `<!doctype html><title>body</title><style>.${name} { color: red }</style><p${styled}>${name}</p>`;
       const send = () =>
         response
           .writeHead(200, {
