@@ -94,6 +94,7 @@ export function capabilities(transport) {
     requestInterception: true,
     fetchInterception: true,
     legacyInterception: false,
+    framedNetworkConditions: true,
   };
 }
 
