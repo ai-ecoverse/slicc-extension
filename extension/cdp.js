@@ -1199,7 +1199,8 @@ class Connection {
     if (
       urlProtected(guard, tab.pendingUrl) ||
       !inheritedDocument({ url: tab.url }) ||
-      !this.sessionsOf(tab.id).length
+      !this.sessionsOf(tab.id).length ||
+      this.documentHeld(tab)
     )
       return info;
     try {
@@ -1224,6 +1225,19 @@ class Connection {
         return { ...info, url: tab.url, title: answer[1] };
     } catch {}
     return info;
+  }
+
+  documentHeld(tab) {
+    const state = this.tabState(tab.id);
+    if (!state?.mainFrameId || tab.status === 'complete') return false;
+    return [...state.paused.values()].some(
+      ({ method, params }) =>
+        method === 'Fetch.requestPaused' &&
+        params.resourceType === 'Document' &&
+        params.frameId === state.mainFrameId &&
+        params.responseStatusCode === undefined &&
+        params.responseErrorReason === undefined
+    );
   }
 
   info(tab) {
