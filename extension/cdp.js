@@ -1229,7 +1229,7 @@ class Connection {
 
   documentHeld(tab) {
     const state = this.tabState(tab.id);
-    if (!state?.mainFrameId || tab.status === 'complete') return false;
+    if (tab.url !== 'about:blank' || tab.status === 'complete' || !state?.mainFrameId) return false;
     return [...state.paused.values()].some(
       ({ method, params }) =>
         method === 'Fetch.requestPaused' &&
