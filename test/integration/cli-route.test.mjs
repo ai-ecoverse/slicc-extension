@@ -524,7 +524,13 @@ async function viaHeldExtension(t, chrome, row) {
   }
 }
 
-async function twoViaExtension(t, chrome, row, ignoreRepost) {
+function assertAsChrome(record) {
+  assert.equal(record.relation, 'distinct', 'each session gets its own requestId');
+  assert.deepEqual(record.pauses, ['B:r1', 'A:r2'], 'the later-attached session pauses first');
+  assert.equal(record.loadedBeforeDetach, true, 'the page loads while both sessions stay');
+}
+
+async function twoViaExtension(t, chrome, row, ignoreRepost, asChrome = false) {
   const seven = await chrome.visit(t, entry);
   const line = timeline();
   const route = await routeServer({
@@ -536,6 +542,7 @@ async function twoViaExtension(t, chrome, row, ignoreRepost) {
     const record = await twoSessions({ socket: route.socket, line, route, ignoreRepost });
     await report(t, row, { row, route: 'bridge', ...record });
     assert.equal(record.steps.sessions, 'distinct', 'two sessions attach to the tab');
+    if (asChrome) assertAsChrome(record);
     if (!ignoreRepost)
       assert.equal(record.loadedBeforeDetach, true, 'the page loads after both continue');
   } finally {
@@ -549,6 +556,7 @@ async function twoDirect(t, chrome, row, ignoreRepost) {
   const record = await twoSessions({ socket: ws, line: timeline(), route: null, ignoreRepost });
   await report(t, row, { row, route: 'chrome', ...record });
   assert.equal(record.steps.sessions, 'distinct', 'two sessions attach to the tab');
+  assertAsChrome(record);
   if (!ignoreRepost)
     assert.equal(record.loadedBeforeDetach, true, 'the page loads after both continue');
 }
@@ -603,10 +611,10 @@ describe('extension built from HEAD', { skip }, () => {
     twoDirect(t, chrome, 'two-control-ignore', true));
 
   test('two Fetch sessions on one tab, HEAD extension route, both continue', (t) =>
-    twoViaExtension(t, chrome, 'two-head-plain', false));
+    twoViaExtension(t, chrome, 'two-head-plain', false, true));
 
   test('two Fetch sessions on one tab, HEAD extension route, a re-posted answered requestId is ignored', (t) =>
-    twoViaExtension(t, chrome, 'two-head-ignore', true));
+    twoViaExtension(t, chrome, 'two-head-ignore', true, true));
 });
 
 describe('extension released as 7.21.0', { skip }, () => {

@@ -285,13 +285,13 @@ test('arrivals: a Fetch pause handed to the next owner at an unchanged revision 
   await r.settle();
   const first = arrived(r.since(mark), 'Fetch.requestPaused');
   assert.equal(first.length, 1);
-  assert.equal(first[0].event.sessionId, r.fixture.sessionId);
+  assert.equal(first[0].event.sessionId, second);
   assert.equal(first[0].arrival.fresh, true);
-  await r.send('Fetch.continueRequest', { requestId: 'paused' });
+  await r.send('Fetch.continueRequest', { requestId: 'paused' }, second);
   const both = arrived(r.since(mark), 'Fetch.requestPaused');
   assert.equal(both.length, 2);
-  assert.equal(both[1].event.sessionId, second);
-  assert.deepEqual(both[1].event.params, both[0].event.params);
+  assert.equal(both[1].event.sessionId, r.fixture.sessionId);
+  assert.deepEqual(both[1].event.params, { ...both[0].event.params, requestId: 'paused~1' });
   assert.equal(both[1].arrival.fresh, false);
   assert.equal(both[1].arrival.ingress, both[0].arrival.ingress);
   assert.equal(both[1].arrival.framesRevision, proof.framesRevision);

@@ -475,7 +475,7 @@ test('arrivals in Chrome: a Fetch pause handed to the next owner at an unchanged
       const still = await arr.fence(tabId, proof);
       await h.close(targetId);
       return {
-        owners: [first.sessionId === sessionId, handed.sessionId === other],
+        owners: [first.sessionId === other, handed.sessionId === sessionId],
         first: { fresh: first.arrival.fresh, eligible: arr.eligible(first, w0) },
         handed: {
           fresh: handed.arrival.fresh,
