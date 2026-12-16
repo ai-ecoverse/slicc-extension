@@ -111,7 +111,7 @@ To tell whether an event arrived live under such a layout, call `await sliccExte
 | `tabs`                                | The SLICC tab, and tab queries for CDP                                             |
 | `identity`                            | Adobe IMS sign-in via `launchWebAuthFlow`                                          |
 | `storage`                             | The leader tab id and debugger state in `storage.session`                          |
-| `webRequest`                          | Relay redirect heads                                                               |
+| `webRequest`                          | Relay redirect heads, and where style sheets were served from for the guard        |
 | `webNavigation`                       | The guard's frame evidence and the leader tab's commits                            |
 | `declarativeNetRequestWithHostAccess` | Static CORS rules + session rules for forbidden headers and framebuster frames     |
 | `sidePanel`                           | The side panel that frames seven's `/os/`                                          |

@@ -521,6 +521,25 @@ export async function pages(tls) {
         .writeHead(302, { location: refusedLoads.get(searchParams.get('n')) ?? '/' })
         .end();
     }
+    if (pathname === '/labelled-sheet') {
+      const n = (searchParams.get('n') ?? '').replace(/\W/g, '');
+      return response
+        .writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-store' })
+        .end(
+          `.labelled-${n} { color: rgb(1, 2, 3) }\n/*# sourceURL=${searchParams.get('label')} */\n`
+        );
+    }
+    if (pathname === '/labelled-page') {
+      const n = (searchParams.get('n') ?? '').replace(/\W/g, '');
+      const href = (searchParams.get('href') ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('"', '&quot;');
+      return response
+        .writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+        .end(
+          `<!doctype html><title>labelled</title><link rel="stylesheet" href="${href}"><style>.marker-${n} { color: blue }</style><p class="labelled-${n} marker-${n}">${n}</p>`
+        );
+    }
     if (pathname === '/redirect') {
       return response
         .writeHead(302, {

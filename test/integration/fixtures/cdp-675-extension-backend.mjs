@@ -43,6 +43,7 @@ export async function backend(open = listen) {
       onActivated: event(),
     },
     windows: { onRemoved: event() },
+    webRequest: { onResponseStarted: event() },
     webNavigation: {
       getAllFrames: async () => [
         { frameId: 0, parentFrameId: -1, documentId: frame.loaderId, url: frame.url },

@@ -299,6 +299,11 @@ function unsettled() {
 }
 
 const FRAME_LOAD_EVENTS = ['onDOMContentLoaded', 'onCompleted'];
+const SHEET_RESPONSES = { urls: ['<all_urls>'], types: ['stylesheet'] };
+
+function labelled(header) {
+  return header?.hasSourceURL === true && typeof header.isInline === 'boolean';
+}
 const FRAME_EVENTS = [
   'onBeforeNavigate',
   'onCommitted',
@@ -582,6 +587,7 @@ class Connection {
     this.issued = new Map();
     this.frameTrees = new WeakMap();
     this.castFrames = new WeakMap();
+    this.sheetTabs = new Set();
     this.debuggerGate = new DebuggerGate(this);
     this.chain = Promise.resolve();
     this.pending = Promise.resolve();
@@ -594,6 +600,7 @@ class Connection {
     this.onFrames = this.onFrames.bind(this);
     this.onLoadProgress = (details) => this.invalidateFrames(details, false);
     this.onCommit = this.onCommit.bind(this);
+    this.onSheetResponse = this.onSheetResponse.bind(this);
     this.shutdown = this.shutdown.bind(this);
     api.debugger.onEvent.addListener(this.onEvent);
     api.debugger.onDetach.addListener(this.onDetach);
@@ -605,6 +612,7 @@ class Connection {
     for (const name of FRAME_LOAD_EVENTS)
       api.webNavigation?.[name]?.addListener(this.onLoadProgress);
     api.webNavigation?.onCommitted?.addListener(this.onCommit);
+    api.webRequest?.onResponseStarted?.addListener(this.onSheetResponse, SHEET_RESPONSES);
     port.onDisconnect.addListener(this.shutdown);
   }
 
@@ -3007,6 +3015,25 @@ class Connection {
     return !tab.mainFrameId || !frameId || frameId === tab.mainFrameId;
   }
 
+  named(tabId, method, params) {
+    const header = params?.header;
+    if (method !== 'CSS.styleSheetAdded' || !labelled(header)) return this.mentions(params);
+    return (
+      this.mentions({ ...params, header: { ...header, sourceURL: '' } }) ||
+      (header.isInline === false && this.sheetTabs.has(tabId))
+    );
+  }
+
+  onSheetResponse(details) {
+    const { tabId, initiator, url } = details ?? {};
+    if (typeof tabId !== 'number' || tabId < 0) return;
+    if (URL.canParse(initiator) && anyProtected(initiator)) return;
+    if (URL.canParse(url) && !anyProtected(url)) return;
+    this.sheetTabs.delete(tabId);
+    this.sheetTabs.add(tabId);
+    if (this.sheetTabs.size > 5000) this.sheetTabs.delete(this.sheetTabs.values().next().value);
+  }
+
   mentions(value, depth = 0) {
     if (depth > 12) return false;
     if (typeof value === 'string') {
@@ -3231,7 +3258,7 @@ class Connection {
     }
     let out = params;
     if (method.startsWith('Network.')) out = stripProtectedCookies(guard, out);
-    if (this.mentions(out) || responseNamesProtected(method, out, anyProtected)) {
+    if (this.named(tabId, method, out) || responseNamesProtected(method, out, anyProtected)) {
       if (id !== undefined) {
         tab.requests.set(id, true);
         tab.held.delete(id);
@@ -3588,7 +3615,9 @@ class Connection {
     if (!tab) return;
     const arrival = this.arrive(tabId, tab);
     const input = params ?? {};
-    tab.sheets.observe(method, input, tab.documents, (header) => this.mentions(header));
+    tab.sheets.observe(method, input, tab.documents, (header) =>
+      this.named(tabId, method, { header })
+    );
     if (method === 'Page.frameNavigated' && tab.settings.size)
       await this.recheckSettings(tabId, tab, input.frame);
     const frame = method === 'Page.frameNavigated' && input.frame;
@@ -4769,6 +4798,7 @@ class Connection {
 
   onRemoved(tabId) {
     this.state.failed.delete(tabId);
+    this.sheetTabs.delete(tabId);
     this.release(tabId);
     if (this.state.seen.delete(tabId) && this.state.discover) {
       this.post({ method: 'Target.targetDestroyed', params: { targetId: String(tabId) } });
@@ -4840,6 +4870,7 @@ class Connection {
     for (const name of FRAME_LOAD_EVENTS)
       this.api.webNavigation?.[name]?.removeListener(this.onLoadProgress);
     this.api.webNavigation?.onCommitted?.removeListener(this.onCommit);
+    this.api.webRequest?.onResponseStarted?.removeListener(this.onSheetResponse);
     const owned = [...this.state.ownedTabs];
     for (const tabId of [...this.state.inflight.keys()]) this.drop(tabId);
     this.state.ownedTabs.clear();
