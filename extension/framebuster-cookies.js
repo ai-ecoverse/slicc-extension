@@ -1,3 +1,5 @@
+import { zones } from './framebuster.js';
+
 const most = 32;
 const sameSites = { lax: 'lax', strict: 'strict', none: 'no_restriction' };
 
@@ -33,7 +35,7 @@ export function cookieRules(next, { token, key, initiator, tabId, origin, panel 
     };
     const fence = {
       tabIds: [tabId],
-      excludedRequestDomains: ['sliccy.ai'],
+      excludedRequestDomains: zones,
       isUrlFilterCaseSensitive: true,
     };
     const priority = 100 + path.length;

@@ -1,4 +1,6 @@
 import { trusted } from './cdp.js';
+import { guard } from './guard.js';
+import { protectedRules } from './protected-rules.js';
 
 export const framebusterPort = 'slicc-framebuster';
 export const framebusterKey = 'slicc-framebuster';
@@ -11,6 +13,26 @@ const embedded = [
 ];
 const framing = [{ header: 'content-security-policy', values: ['*frame-ancestors*'] }];
 
+export const zones = protectedRules.zones.map(({ domain }) => domain);
+export const ordinaryHosts = protectedRules.zones
+  .flatMap(({ domain, unprotectedLabels }) => [
+    domain,
+    ...unprotectedLabels.map((label) => `${label}.${domain}`),
+  ])
+  .filter((host) => !guard.urlClass(`https://${host}/`).protected);
+
+const depths = [...new Set(ordinaryHosts.map((host) => host.split('.').length))];
+export const ordinaryTargets = depths.map((depth) => ({
+  requestDomains: ordinaryHosts.filter((host) => host.split('.').length === depth),
+  host: `[a-z0-9-]+${'\\.[a-z0-9-]+'.repeat(depth - 1)}`,
+}));
+export const framebusterRuleCount = 2 * (1 + ordinaryTargets.length);
+
+export function zoned(hostname) {
+  const host = hostname.replace(/\.+$/, '');
+  return zones.some((domain) => host === domain || host.endsWith(`.${domain}`));
+}
+
 function refuse(why) {
   return new TypeError(`slicc-extension: the framebuster ${why}`);
 }
@@ -19,8 +41,8 @@ export function framed(raw) {
   if (typeof raw !== 'string' || !URL.canParse(raw)) throw refuse('needs an absolute URL');
   const url = new URL(raw);
   if (url.protocol !== 'https:' && url.protocol !== 'http:') throw refuse('frames http(s) only');
-  const host = url.hostname.replace(/\.+$/, '');
-  if (host === 'sliccy.ai' || host.endsWith('.sliccy.ai')) throw refuse('never frames sliccy.ai');
+  if (zoned(url.hostname) && !ordinaryHosts.includes(url.hostname))
+    throw refuse(`never frames ${url.hostname}`);
   return url;
 }
 
@@ -32,21 +54,29 @@ export function marked(url, token) {
 }
 
 export function framebusterRules(ids, { token, initiator, tabId, narrow }) {
-  const condition = {
-    urlFilter: `${framebusterKey}=${token}`,
-    resourceTypes: ['sub_frame'],
-    initiatorDomains: [initiator],
-    excludedRequestDomains: ['sliccy.ai'],
-    tabIds: [tabId],
-  };
-  const rule = (id, responseHeaders, extra = {}) => ({
-    id,
-    priority: 4,
-    condition: { ...condition, ...extra },
-    action: { type: 'modifyHeaders', responseHeaders },
-  });
-  if (!narrow) return [rule(ids[0], [xfo, csp, ...embedded])];
-  return [rule(ids[0], [xfo, ...embedded]), rule(ids[1], [csp], { responseHeaders: framing })];
+  const mark = `${framebusterKey}=${token}`;
+  const shared = { resourceTypes: ['sub_frame'], initiatorDomains: [initiator], tabIds: [tabId] };
+  const conditions = [
+    { ...shared, urlFilter: mark, excludedRequestDomains: zones },
+    ...ordinaryTargets.map(({ requestDomains, host }) => ({
+      ...shared,
+      requestDomains,
+      regexFilter: `^https?://${host}(?::[0-9]+)?/.*${mark}`,
+      isUrlFilterCaseSensitive: true,
+    })),
+  ];
+  const groups = narrow
+    ? [[[xfo, ...embedded]], [[csp], { responseHeaders: framing }]]
+    : [[[xfo, csp, ...embedded]]];
+  let at = 0;
+  return groups.flatMap(([responseHeaders, extra]) =>
+    conditions.map((condition) => ({
+      id: ids[at++],
+      priority: 4,
+      condition: { ...condition, ...extra },
+      action: { type: 'modifyHeaders', responseHeaders },
+    }))
+  );
 }
 
 export function framebuster(api, { ready, next, annotations, cookies }) {
@@ -54,7 +84,7 @@ export function framebuster(api, { ready, next, annotations, cookies }) {
   let narrow = true;
 
   async function framing(base) {
-    const ids = [next(), next()];
+    const ids = Array.from({ length: framebusterRuleCount }, () => next());
     await ready;
     if (narrow) {
       const addRules = framebusterRules(ids, { ...base, narrow: true });
@@ -73,14 +103,16 @@ export function framebuster(api, { ready, next, annotations, cookies }) {
 
   async function add(base, target, scope, caller) {
     const ids = await framing(base);
-    const jar = cookies?.open({
-      ...base,
-      key: framebusterKey,
-      caller,
-      origin: target,
-      panel: scope === 'panel',
-      next,
-    });
+    const jar = zoned(target.hostname)
+      ? undefined
+      : cookies?.open({
+          ...base,
+          key: framebusterKey,
+          caller,
+          origin: target,
+          panel: scope === 'panel',
+          next,
+        });
     await jar?.ready;
     return { ids, jar };
   }

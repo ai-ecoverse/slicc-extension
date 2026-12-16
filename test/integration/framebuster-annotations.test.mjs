@@ -175,6 +175,17 @@ test('a navigation of the registered frame re-injects into ordinary documents on
   assert.equal((await ask(tab, index)).oai, true);
 });
 
+test('a registered frame on an ordinary sliccy.ai host is shown without annotations', async (t) => {
+  const tab = await seven(t);
+  for (const host of ['sliccy.ai', 'get.sliccy.ai', 'mcpcat.sliccy.ai']) {
+    const src = await tab.evaluate((url) => globalThis.__open(url), probe('probe', host));
+    const index = await tab.evaluate((src) => globalThis.__frame(src), src);
+    const seen = await ask(tab, index);
+    assert.equal(seen.href, probe('probe', host), host);
+    assert.equal(seen.oai, false, host);
+  }
+});
+
 test('mode reaches the editor and its answer comes back', async (t) => {
   const { tab, index } = await registered(t);
   assert.equal((await ask(tab, index)).oai, true);
