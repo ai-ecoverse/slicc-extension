@@ -172,28 +172,79 @@ for (const [transport, opaque] of Object.keys(entry).flatMap((name) => [
           out[name] = await h.attempt(method, params, sessionId);
         }
         const fresh = await h.attempt('DOM.getDocument', { depth: -1, pierce: true }, sessionId);
+        out.matchedAfter = await h.attempt(
+          'CSS.getMatchedStylesForNode',
+          { nodeId: ids.nodeId },
+          sessionId
+        );
         out.selected = await h.attempt(
           'DOM.querySelectorAll',
           { nodeId: fresh.result?.root?.nodeId, selector: 'p' },
           sessionId
         );
-        if (opaque)
-          await h.until(() =>
-            h.events
-              .slice(start)
-              .some(
-                (event) =>
-                  event.sessionId === sessionId &&
-                  event.method === 'CSS.styleSheetAdded' &&
-                  event.params?.header?.frameId === ids.frameId
-              )
+        const shown = (part) =>
+          h.events
+            .slice(start)
+            .find(
+              (event) =>
+                event.sessionId === sessionId &&
+                event.method === 'CSS.styleSheetAdded' &&
+                event.params?.header?.sourceURL?.includes(part)
+            )?.params.header.styleSheetId;
+        await h.until(
+          () =>
+            shown('/shared-frame') &&
+            shown('who=plain') &&
+            (!opaque ||
+              h.events
+                .slice(start)
+                .some(
+                  (event) =>
+                    event.sessionId === sessionId &&
+                    event.method === 'CSS.styleSheetAdded' &&
+                    event.params?.header?.frameId === ids.frameId
+                ))
+        );
+        out.ordinary = { top: shown('/shared-frame'), plain: shown('who=plain') };
+        for (const [name, styleSheetId] of Object.entries(out.ordinary))
+          out[`${name}Sheet`] = await h.attempt(
+            'CSS.getStyleSheetText',
+            { styleSheetId },
+            sessionId
           );
+        out.tracking = await h.attempt('CSS.startRuleUsageTracking', {}, sessionId);
+        out.delta = await h.attempt('CSS.takeCoverageDelta', {}, sessionId);
+        out.stopped = await h.attempt('CSS.stopRuleUsageTracking', {}, sessionId);
+        out.retracking = await h.attempt('CSS.startRuleUsageTracking', {}, sessionId);
+        out.usage = await h.attempt('CSS.stopRuleUsageTracking', {}, sessionId);
         out.events = h.events.slice(start).filter((event) => event.sessionId === sessionId);
         return out;
       },
       { sessionId: opened.sessionId, ids, opaque }
     );
     assert.deepEqual(reads.cssEnable, { result: {} }, 'CSS setup is not a stylesheet read');
+    assert.ok(reads.topSheet.result?.text.includes(`top-${tag}`), JSON.stringify(reads.topSheet));
+    assert.ok(
+      reads.plainSheet.result?.text.includes(`plain-${tag}`),
+      JSON.stringify(reads.plainSheet)
+    );
+    for (const name of ['tracking', 'retracking'])
+      assert.deepEqual(reads[name], { result: {} }, name);
+    assert.equal(reads.stopped.error, undefined, JSON.stringify(reads.stopped));
+    for (const [name, list] of [
+      ['delta', reads.delta.result?.coverage],
+      ['usage', reads.usage.result?.ruleUsage],
+    ]) {
+      const sheets = new Set((list ?? []).map((entry) => entry.styleSheetId));
+      for (const styleSheetId of Object.values(reads.ordinary))
+        assert.ok(sheets.has(styleSheetId), `${name} keeps ${styleSheetId}`);
+      assert.equal(
+        sheets.has(ids.styleSheetId),
+        opaque,
+        `${name} follows the child document’s content permission`
+      );
+    }
+    assert.equal(reads.media.error, undefined, JSON.stringify(reads.media));
     const replayedSheet = reads.events.some(
       (event) =>
         event.method === 'CSS.styleSheetAdded' && event.params?.header?.frameId === ids.frameId
@@ -229,7 +280,6 @@ for (const [transport, opaque] of Object.keys(entry).flatMap((name) => [
         'matched',
         'sheet',
         'classes',
-        'media',
       ]) {
         assert.match(reads[name].error?.message ?? reads[name].error ?? '', /slicc: refused/, name);
       }

@@ -2120,7 +2120,151 @@ export function sealedRead(method) {
 }
 
 export function wholePage(method) {
-  return WHOLE_PAGE.has(method) || REALM_READS.has(method) || method.startsWith('CSS.');
+  return WHOLE_PAGE.has(method) || REALM_READS.has(method);
+}
+
+const SHEET_SCOPES = new Map([
+  ...['CSS.enable', 'CSS.disable', 'CSS.startRuleUsageTracking', 'CSS.getLonghandProperties'].map(
+    (method) => [method, 'open']
+  ),
+  ...['CSS.stopRuleUsageTracking', 'CSS.takeCoverageDelta', 'CSS.getMediaQueries'].map((method) => [
+    method,
+    'list',
+  ]),
+  ['CSS.createStyleSheet', 'frame'],
+  ...[
+    'CSS.computedStyleUpdated',
+    'CSS.forcePositionTryOption',
+    'CSS.forcePseudoState',
+    'CSS.forceStartingStyle',
+    'CSS.getAnimatedStylesForNode',
+    'CSS.getBackgroundColors',
+    'CSS.getComputedStyleForNode',
+    'CSS.getInlineStylesForNode',
+    'CSS.getLayersForNode',
+    'CSS.getMatchedStylesForNode',
+    'CSS.getPlatformFontsForNode',
+    'CSS.resolveValues',
+    'CSS.setEffectivePropertyValueForNode',
+    'CSS.trackComputedStyleUpdatesForNode',
+  ].map((method) => [method, 'node']),
+  ...[
+    'CSS.addRule',
+    'CSS.collectClassNames',
+    'CSS.getLocationForSelector',
+    'CSS.getStyleSheetText',
+    'CSS.setContainerQueryConditionText',
+    'CSS.setContainerQueryText',
+    'CSS.setKeyframeKey',
+    'CSS.setMediaText',
+    'CSS.setNavigationText',
+    'CSS.setPropertyRulePropertyName',
+    'CSS.setRuleSelector',
+    'CSS.setScopeText',
+    'CSS.setStyleSheetText',
+    'CSS.setStyleTexts',
+    'CSS.setSupportsText',
+    'CSS.styleSheetAdded',
+    'CSS.styleSheetChanged',
+    'CSS.styleSheetRemoved',
+  ].map((method) => [method, 'sheet']),
+]);
+
+const SHEET_LISTS = {
+  'CSS.stopRuleUsageTracking': 'ruleUsage',
+  'CSS.takeCoverageDelta': 'coverage',
+  'CSS.getMediaQueries': 'medias',
+};
+
+export function sheetScope(method) {
+  return SHEET_SCOPES.get(method);
+}
+
+export function sheetIds(params) {
+  const edits = Array.isArray(params?.edits) ? params.edits : [];
+  return [
+    params?.styleSheetId,
+    params?.header?.styleSheetId,
+    ...edits.map((edit) => edit?.styleSheetId),
+  ].filter((id) => id !== undefined);
+}
+
+export function sheetList(method, result, shown) {
+  const key = SHEET_LISTS[method];
+  if (!Array.isArray(result?.[key])) return result;
+  return { ...result, [key]: result[key].filter((entry) => shown(entry?.styleSheetId)) };
+}
+
+export function sheetMentions(value, withheld, depth = 0) {
+  if (depth > 1000) throw new Error(DEEP);
+  if (value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some((item) => sheetMentions(item, withheld, depth + 1));
+  if (withheld(value.styleSheetId)) return true;
+  return Object.values(value).some((item) => sheetMentions(item, withheld, depth + 1));
+}
+
+export class Sheets {
+  constructor() {
+    this.owners = new Map();
+    this.commits = new Map();
+  }
+
+  observe(method, params, documents, named) {
+    const frame = params?.frame;
+    if (method === 'Page.frameNavigated' && typeof frame?.id === 'string') {
+      this.commits.delete(frame.id);
+      this.commits.set(frame.id, frame.loaderId);
+      if (this.commits.size > 5000) this.commits.delete(this.commits.keys().next().value);
+    }
+    const header = params?.header;
+    if (
+      method !== 'CSS.styleSheetAdded' ||
+      typeof header?.styleSheetId !== 'string' ||
+      typeof header.frameId !== 'string'
+    )
+      return;
+    const loaderId = this.commits.has(header.frameId)
+      ? this.commits.get(header.frameId)
+      : documents.frames.get(header.frameId)?.loaderId;
+    this.owners.delete(header.styleSheetId);
+    this.owners.set(header.styleSheetId, {
+      frameId: header.frameId,
+      loaderId,
+      named: named(header),
+    });
+    if (this.owners.size > 20000) this.owners.delete(this.owners.keys().next().value);
+  }
+
+  shown(id, loaders, frameId) {
+    const owner = typeof id === 'string' ? this.owners.get(id) : undefined;
+    return (
+      typeof owner?.loaderId === 'string' &&
+      owner.loaderId !== '' &&
+      !owner.named &&
+      (frameId === undefined || frameId === owner.frameId) &&
+      loaders.get(owner.frameId) === owner.loaderId
+    );
+  }
+
+  withheld(id, loaders) {
+    return typeof id === 'string' && this.owners.has(id) && !this.shown(id, loaders);
+  }
+}
+
+export function frameLoaders(tree, hidden) {
+  const loaders = new Map();
+  const pending = [tree];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    const frame = node?.frame;
+    if (!frame || typeof frame.id !== 'string') continue;
+    if (typeof frame.loaderId === 'string' && frame.loaderId && !hidden(frame))
+      loaders.set(frame.id, frame.loaderId);
+    for (const child of Array.isArray(node.childFrames) ? node.childFrames : []) {
+      pending.push(child);
+    }
+  }
+  return loaders;
 }
 
 export function frameSets(tree, hidden) {
@@ -2155,6 +2299,7 @@ export function nodeSelectors(params) {
   const out = { backend: [], dom: [], objects: [] };
   for (const [key, value] of Object.entries(params ?? {})) {
     if (key === 'objectId' && typeof value === 'string') out.objects.push(value);
+    if (key === 'nodeForPropertySyntaxValidation' && typeof value === 'number') out.dom.push(value);
     if (!NODE_KEY.test(key)) continue;
     const list = (Array.isArray(value) ? value : [value]).filter((id) => typeof id === 'number');
     out[key.startsWith('backend') ? 'backend' : 'dom'].push(...list);
