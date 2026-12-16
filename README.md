@@ -68,7 +68,7 @@ Most programs don't call these directly: seven's [browser automation](https://gi
 - There is no browser session. `Browser.getVersion` works; other `Browser.*` commands and `Target.createBrowserContext` are refused.
 - Certificate-error overrides are refused, so Playwright's `ignoreHTTPSErrors` and Puppeteer's `acceptInsecureCerts` aren't available.
 - Use `Fetch` to intercept requests; the deprecated `Network.setRequestInterception` is refused.
-- The debugger can't open, attach to, navigate to, read or intercept protected origins, and doesn't return the `sliccy.ai` cookies they read.
+- The debugger can't open, attach to, navigate to, read or intercept protected origins, and doesn't return the `sliccy.ai` cookies they read. A style sheet that an ordinary page loads from a protected origin, directly or by redirect, is the one exception: the debugger shows it and reads its text like any other sheet on that page, with only the origin of its URL and no source map URL. A linked style sheet whose URL a redirect chose is also listed by origin only.
 
 For screenshots, PDFs and screencasts that must match a known frame layout, call `sliccExtension.frames(tabId)` and pass its `revision` and `rootLoaderId` as a fourth argument, `{ framesRevision, rootLoaderId }`. If the tab's frames change in between, the command is refused with `slicc: refused: frames revision moved` instead of capturing a different page.
 

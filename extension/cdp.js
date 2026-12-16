@@ -240,6 +240,37 @@ function anyProtected(text, options) {
   return urlProtected(guard, text, options);
 }
 
+function readProtected(text) {
+  return urlProtected(guard, text, { readOnly: true });
+}
+
+function sheetUrlWithheld(text) {
+  return readProtected(text) && !/^(?:https?|wss?):\/\//.test(guard.urlClass(text).origin ?? '');
+}
+
+const CLIENT_SHEETS = new Set(['injected', 'inspector', 'user-agent']);
+
+function remember(collection, key, value) {
+  collection.delete(key);
+  if (collection instanceof Map) collection.set(key, value);
+  else collection.add(key);
+  if (collection.size > 5000) collection.delete(collection.keys().next().value);
+}
+
+function sheetNamed(names, value) {
+  if (typeof value === 'string') {
+    if (!value.includes('://')) return value;
+    let out = value;
+    for (const [url, origin] of names) out = out.replaceAll(url, origin);
+    return out;
+  }
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => sheetNamed(names, item));
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, sheetNamed(names, item)])
+  );
+}
+
 function redacted(value, method) {
   return redactProtected(value, anyProtected, method);
 }
@@ -588,6 +619,8 @@ class Connection {
     this.frameTrees = new WeakMap();
     this.castFrames = new WeakMap();
     this.sheetTabs = new Set();
+    this.sheetLoads = new Map();
+    this.sheetHops = new Set();
     this.debuggerGate = new DebuggerGate(this);
     this.chain = Promise.resolve();
     this.pending = Promise.resolve();
@@ -601,6 +634,7 @@ class Connection {
     this.onLoadProgress = (details) => this.invalidateFrames(details, false);
     this.onCommit = this.onCommit.bind(this);
     this.onSheetResponse = this.onSheetResponse.bind(this);
+    this.onSheetRedirect = this.onSheetRedirect.bind(this);
     this.shutdown = this.shutdown.bind(this);
     api.debugger.onEvent.addListener(this.onEvent);
     api.debugger.onDetach.addListener(this.onDetach);
@@ -613,6 +647,7 @@ class Connection {
       api.webNavigation?.[name]?.addListener(this.onLoadProgress);
     api.webNavigation?.onCommitted?.addListener(this.onCommit);
     api.webRequest?.onResponseStarted?.addListener(this.onSheetResponse, SHEET_RESPONSES);
+    api.webRequest?.onBeforeRedirect?.addListener(this.onSheetRedirect, SHEET_RESPONSES);
     port.onDisconnect.addListener(this.shutdown);
   }
 
@@ -622,6 +657,7 @@ class Connection {
     const tab = this.tabState(tabId);
     let out;
     try {
+      if (tab && message.method?.startsWith('CSS.')) message = this.sheetEvent(tabId, tab, message);
       if (
         message.method &&
         tab?.setupLock &&
@@ -1713,6 +1749,8 @@ class Connection {
         worlds: new Worlds(),
         documents: new DocumentBindings(),
         sheets: new Sheets(),
+        sheetNames: new Map(),
+        sheetMasks: new Set(),
         logs: new PageLogs(),
         pendingFrames: new Set(),
         startedFrames: new Set(),
@@ -3072,32 +3110,103 @@ class Connection {
   }
 
   named(tabId, method, params) {
+    if (method !== 'CSS.styleSheetAdded') return this.mentions(params);
     const header = params?.header;
-    if (method !== 'CSS.styleSheetAdded' || !labelled(header)) return this.mentions(params);
+    const own = labelled(header);
+    const judged = own ? { ...params, header: { ...header, sourceURL: '' } } : params;
     return (
-      this.mentions({ ...params, header: { ...header, sourceURL: '' } }) ||
-      (header.isInline === false && this.sheetTabs.has(tabId))
+      this.mentions(judged, 0, sheetUrlWithheld) ||
+      (own && header.isInline === false && this.sheetTabs.has(tabId))
     );
   }
 
+  sheetLoad(tabId) {
+    const load = this.sheetLoads.get(tabId) ?? { urls: new Map(), vault: false };
+    remember(this.sheetLoads, tabId, load);
+    return load;
+  }
+
+  noteSheet(tabId, url, kind) {
+    const { urls } = this.sheetLoad(tabId);
+    const key = unfragmented(url);
+    if (urls.get(key) !== 'target') remember(urls, key, kind);
+  }
+
+  onSheetRedirect(details) {
+    const { tabId, requestId, redirectUrl } = details ?? {};
+    if (typeof tabId !== 'number' || tabId < 0 || typeof redirectUrl !== 'string') return;
+    remember(this.sheetHops, requestId);
+    this.noteSheet(tabId, redirectUrl, 'target');
+  }
+
+  sheetHeader(tabId, tab, header) {
+    if (header === null || typeof header !== 'object') return header;
+    const own = header.hasSourceURL === true;
+    const url = textOf(header.sourceURL);
+    const map = textOf(header.sourceMapURL);
+    const linked = header.isInline === false && !CLIENT_SHEETS.has(header.origin);
+    const load = this.sheetLoads.get(tabId);
+    const cut =
+      !own &&
+      linked &&
+      /^https?:/i.test(url) &&
+      !readProtected(url) &&
+      load?.urls.get(unfragmented(url)) === 'target';
+    const vault = own ? linked && load?.vault === true : readProtected(url);
+    if (!cut && !vault && !readProtected(map)) return header;
+    remember(tab.sheetMasks, header.styleSheetId);
+    const out = { ...header };
+    if (cut) {
+      out.sourceURL = URL.canParse(url) ? new URL(url).origin : '';
+      remember(tab.sheetNames, url, out.sourceURL);
+    }
+    if (map !== '') out.sourceMapURL = '';
+    return out;
+  }
+
+  sheetEvent(tabId, tab, message) {
+    const params = message.params;
+    if (message.method !== 'CSS.styleSheetAdded')
+      return tab.sheetNames.size
+        ? { ...message, params: sheetNamed(tab.sheetNames, params) }
+        : message;
+    const header = this.sheetHeader(tabId, tab, params?.header);
+    return header === params?.header ? message : { ...message, params: { ...params, header } };
+  }
+
+  sheetResult(message, value) {
+    const tab =
+      message.method?.startsWith('CSS.') &&
+      this.tabState(this.state.sessions.get(message.sessionId)?.tabId);
+    if (!tab) return value;
+    const out = tab.sheetNames.size ? sheetNamed(tab.sheetNames, value) : value;
+    const masked =
+      message.method === 'CSS.setStyleSheetText' &&
+      tab.sheetMasks.has(message.params?.styleSheetId) &&
+      textOf(out?.sourceMapURL) !== '';
+    return masked ? { ...out, sourceMapURL: '' } : out;
+  }
+
   onSheetResponse(details) {
-    const { tabId, initiator, url } = details ?? {};
+    const { tabId, initiator, url, requestId } = details ?? {};
     if (typeof tabId !== 'number' || tabId < 0) return;
     if (URL.canParse(initiator) && anyProtected(initiator)) return;
-    if (URL.canParse(url) && !anyProtected(url)) return;
+    if (typeof url === 'string') {
+      this.noteSheet(tabId, url, this.sheetHops.has(requestId) ? 'target' : 'direct');
+      if (readProtected(url)) this.sheetLoad(tabId).vault = true;
+    }
+    if (URL.canParse(url) && !sheetUrlWithheld(url)) return;
     this.sheetTabs.delete(tabId);
     this.sheetTabs.add(tabId);
     if (this.sheetTabs.size > 5000) this.sheetTabs.delete(this.sheetTabs.values().next().value);
   }
 
-  mentions(value, depth = 0) {
+  mentions(value, depth = 0, named = readProtected) {
     if (depth > 12) return false;
-    if (typeof value === 'string') {
-      return value.includes('://') && urlProtected(guard, value, { readOnly: true });
-    }
-    if (Array.isArray(value)) return value.some((item) => this.mentions(item, depth + 1));
+    if (typeof value === 'string') return value.includes('://') && named(value);
+    if (Array.isArray(value)) return value.some((item) => this.mentions(item, depth + 1, named));
     if (value !== null && typeof value === 'object') {
-      return Object.values(value).some((item) => this.mentions(item, depth + 1));
+      return Object.values(value).some((item) => this.mentions(item, depth + 1, named));
     }
     return false;
   }
@@ -4855,6 +4964,7 @@ class Connection {
   onRemoved(tabId) {
     this.state.failed.delete(tabId);
     this.sheetTabs.delete(tabId);
+    this.sheetLoads.delete(tabId);
     this.release(tabId);
     if (this.state.seen.delete(tabId) && this.state.discover) {
       this.post({ method: 'Target.targetDestroyed', params: { targetId: String(tabId) } });
@@ -4902,12 +5012,12 @@ class Connection {
         throw new LeaseMoved(WITHHELD);
       }
       if (claim?.cast) claim.cast.published = true;
-      this.post({ id: message.id, result }, message.method);
+      this.post({ id: message.id, result: this.sheetResult(message, result) }, message.method);
     } catch (error) {
       if (holder.claim?.cast && !holder.claim.cast.published) this.discard(holder.claim);
       this.post({
         id: message.id,
-        error: String(error?.message ?? error),
+        error: this.sheetResult(message, String(error?.message ?? error)),
         ...(error instanceof LeaseMoved ? { framesLeaseStage: error.stage } : {}),
       });
     }
@@ -4927,6 +5037,7 @@ class Connection {
       this.api.webNavigation?.[name]?.removeListener(this.onLoadProgress);
     this.api.webNavigation?.onCommitted?.removeListener(this.onCommit);
     this.api.webRequest?.onResponseStarted?.removeListener(this.onSheetResponse);
+    this.api.webRequest?.onBeforeRedirect?.removeListener(this.onSheetRedirect);
     const owned = [...this.state.ownedTabs];
     for (const tabId of [...this.state.inflight.keys()]) this.drop(tabId);
     this.state.ownedTabs.clear();
