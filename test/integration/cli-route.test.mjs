@@ -436,6 +436,94 @@ async function viaExtension(t, chrome, row, { detachOnClose = false } = {}) {
   }
 }
 
+const LOOKUP_BOUND = 1000;
+
+function holding(upstream, lookups) {
+  return (deliver, ended) => {
+    let asked = 0;
+    const waiting = new Map();
+    const attaching = new Map();
+    const sessions = new Map();
+    const documents = new Map();
+    const link = upstream((text) => {
+      const message = JSON.parse(text);
+      if (waiting.has(message.id)) return waiting.get(message.id)(message);
+      if (attaching.has(message.id) && message.result?.sessionId)
+        sessions.set(message.result.sessionId, attaching.get(message.id));
+      const { method, params, sessionId } = message;
+      if (method === 'Target.attachedToTarget')
+        sessions.set(params.sessionId, params.targetInfo.targetId);
+      if (
+        method === 'Fetch.requestPaused' &&
+        params.resourceType === 'Document' &&
+        params.responseStatusCode === undefined &&
+        params.responseErrorReason === undefined
+      )
+        documents.set(params.requestId, sessionId);
+      deliver(text);
+    }, ended);
+    function lookup(targetId) {
+      const id = 1e9 + ++asked;
+      const began = performance.now();
+      return new Promise((resolve) => {
+        const done = (answered) => {
+          clearTimeout(timer);
+          waiting.delete(id);
+          lookups.push({ answered, ms: Math.round(performance.now() - began) });
+          resolve(answered);
+        };
+        const timer = setTimeout(() => done(false), LOOKUP_BOUND);
+        waiting.set(id, (message) =>
+          done(targetId !== undefined && message.result?.targetInfo?.targetId === targetId)
+        );
+        const request = { id, method: 'Target.getTargetInfo', params: { targetId } };
+        link.send(JSON.stringify(request), request);
+      });
+    }
+    return {
+      send(text, message) {
+        const { id, method, params, sessionId } = message;
+        if (method === 'Target.attachToTarget') attaching.set(id, params.targetId);
+        if (method === 'Fetch.continueRequest' && documents.get(params.requestId) === sessionId) {
+          documents.delete(params.requestId);
+          void lookup(sessions.get(sessionId)).then((ok) => ok && link.send(text, message));
+          return;
+        }
+        link.send(text, message);
+      },
+      close: (recorder) => link.close(recorder),
+    };
+  };
+}
+
+async function viaHeldExtension(t, chrome, row) {
+  const seven = await chrome.visit(t, entry);
+  const line = timeline();
+  const lookups = [];
+  const route = await routeServer({
+    version: await version(chrome),
+    upstream: holding(await extensionUpstream(seven), lookups),
+    line,
+  });
+  try {
+    const record = await cliRun({ chrome, binary, route, endpoint: route.endpoint, line });
+    await report(t, row, {
+      row,
+      route: 'bridge, continue held for target info',
+      lookups,
+      ...record,
+    });
+    assert.ok(lookups.length > 0, 'the first document was held for a target lookup');
+    assert.ok(
+      lookups.every((lookup) => lookup.answered),
+      `target info within ${LOOKUP_BOUND} ms: ${JSON.stringify(lookups)}`
+    );
+    assertNavigated(record);
+  } finally {
+    await route.close();
+  }
+}
+
 async function twoViaExtension(t, chrome, row, ignoreRepost) {
   const seven = await chrome.visit(t, entry);
   const line = timeline();
@@ -504,6 +592,9 @@ describe('extension built from HEAD', { skip }, () => {
 
   test("row 4b: the same with the bridge detaching the connection's sessions on close", (t) =>
     viaExtension(t, chrome, 'row4b-head-detach', { detachOnClose: true }));
+
+  test('row 5: published playwright-cli goto loads a blank tab whose first document is held until its target info answers', (t) =>
+    viaHeldExtension(t, chrome, 'row5-head-held'));
 
   test("two Fetch sessions on one tab, Chrome's own endpoint, both continue", (t) =>
     twoDirect(t, chrome, 'two-control-plain', false));
