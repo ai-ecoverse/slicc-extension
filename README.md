@@ -1,6 +1,6 @@
 # slicc-extension
 
-The Chrome extension for SLICC 7 (seven), the SLICC pages on `*.sliccy.ai`. Seven runs in an ordinary web tab, and a web page can't do some things seven needs: read other sites without CORS, drive the browser it runs in, sign in to Adobe in a popup it controls, or show a site that refuses to be framed. The extension gives seven pages those powers. No other site can use them, and they can't be turned on the vault or SLICC's own tabs.
+The Chrome extension for SLICC 7 (seven), the SLICC pages on `*.sliccy.ai`. Seven runs in an ordinary web tab, and a web page can't do some things seven needs: read other sites without CORS, drive the browser it runs in, sign in to Adobe in a popup it controls, or show a site that refuses to be framed. The extension gives seven pages those powers. No other site can use them, and the debugger can't be turned on the vault or SLICC's own tabs.
 
 It also keeps one SLICC tab open on `https://www.sliccy.ai/7/` and shows seven in Chrome's side panel. It always uses seven and never opens SLICC 6 (six).
 
