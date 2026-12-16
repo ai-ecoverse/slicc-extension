@@ -1215,7 +1215,7 @@ class Connection {
       urlProtected(guard, tab.pendingUrl) ||
       !inheritedDocument({ url: tab.url }) ||
       !this.sessionsOf(tab.id).length ||
-      this.documentHeld(tab)
+      this.firstLoadPending(tab)
     )
       return info;
     try {
@@ -1242,9 +1242,10 @@ class Connection {
     return info;
   }
 
-  documentHeld(tab) {
+  firstLoadPending(tab) {
     const state = this.tabState(tab.id);
     if (tab.url !== 'about:blank' || tab.status === 'complete' || !state?.mainFrameId) return false;
+    if (state.startedFrames.has(state.mainFrameId)) return true;
     return [...state.paused.values()].some(
       ({ method, params }) =>
         method === 'Fetch.requestPaused' &&
