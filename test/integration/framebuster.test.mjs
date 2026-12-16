@@ -134,9 +134,9 @@ test('the page leaving drops its rules', async (t) => {
 test('open refuses what it must not frame', async (t) => {
   const tab = await chrome.visit(t, slicc);
   const refusals = {
-    'https://vault.sliccy.ai/framebuster/deny': /never frames sliccy\.ai/,
-    'https://www.sliccy.ai./7/': /never frames sliccy\.ai/,
-    'https://sliccy.ai/': /never frames sliccy\.ai/,
+    'https://vault.sliccy.ai/framebuster/deny': /never frames vault\.sliccy\.ai/,
+    'https://www.sliccy.ai./7/': /never frames www\.sliccy\.ai\./,
+    'https://sliccy.ai./': /never frames sliccy\.ai\./,
     'javascript:alert(1)': /http\(s\) only/,
     'data:text/html,x': /http\(s\) only/,
     '/relative': /absolute URL/,

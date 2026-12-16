@@ -87,10 +87,10 @@ To tell whether an event arrived live under such a layout, call `await sliccExte
 | `scope: 'tab'` (default) | The frame is in the calling tab; annotations work |
 | `scope: 'panel'` | The frame is in the side panel's `/os/`; no annotations |
 
-- **Only that frame.** `src` carries a secret token that Chrome strips before the page runs. A plain iframe, another tab or a non-SLICC page with the same URL stays refused. `open` refuses non-http(s) URLs and any `sliccy.ai` host.
-- **Signed in.** The framed page gets the user's cookies for its own site, as a top-level tab of that site would, and cookies it sets are kept.
+- **Only that frame.** `src` carries a secret token that Chrome strips before the page runs. A plain iframe, another tab or a non-SLICC page with the same URL stays refused. `open` refuses non-http(s) URLs and every `sliccy.ai` host except the ones the guard treats as ordinary: the apex, `get`, `mcpcat`, `echo` and `lease-pilot`. A redirect or navigation from one of those onto any other `sliccy.ai` host stays refused.
+- **Signed in.** The framed page gets the user's cookies for its own site, as a top-level tab of that site would, and cookies it sets are kept. A framed `sliccy.ai` page gets only what Chrome itself sends: the extension adds no cookie to it and stores none it sets.
 - **Differences from a normal tab.** The page runs credentialless, so some cross-origin loads that need a session show signed out, and a dedicated worker or nested iframe without the right headers doesn't load. A page whose CSP contains `frame-ancestors` loses its whole CSP inside the frame. While the frame is open, other frames of that site inside SLICC's tab also get its sign-in cookies, and `credentials: 'omit'` from that site isn't honoured there. Links the framed page follows itself aren't lifted; open a new `src` instead.
-- **Annotations.** For `scope: 'tab'`, the extension injects [mcpcat](https://github.com/ai-ecoverse/mcpcat)'s annotations editor into the frame. `frame.annotations.mode(true)` turns it on; each batch the user sends reaches `frame.annotations.on(listener)` as `{ kind: 'batch', documents, annotations }`, and mode changes as `{ kind: 'mode', active }`.
+- **Annotations.** For `scope: 'tab'`, the extension injects [mcpcat](https://github.com/ai-ecoverse/mcpcat)'s annotations editor into the frame, except on `sliccy.ai` pages. `frame.annotations.mode(true)` turns it on; each batch the user sends reaches `frame.annotations.on(listener)` as `{ kind: 'batch', documents, annotations }`, and mode changes as `{ kind: 'mode', active }`.
 
 ## What you can rely on
 

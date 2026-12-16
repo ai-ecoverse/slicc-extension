@@ -1,5 +1,5 @@
 import { accept, editor, api as pageApi } from './annotations.js';
-import { framed } from './framebuster.js';
+import { framed, zoned } from './framebuster.js';
 import { frameContentProtected } from './guard.js';
 
 const key = 'slicc-framebuster';
@@ -36,7 +36,7 @@ export function shown(url) {
 
 export function ordinaryDocument(url) {
   try {
-    framed(url);
+    if (zoned(framed(url).hostname)) return false;
   } catch {
     return false;
   }

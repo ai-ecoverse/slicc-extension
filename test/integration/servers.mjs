@@ -313,6 +313,13 @@ function framebusterFixture(response, pathname, searchParams) {
       `<!doctype html><title>nest</title><script>addEventListener('message', ({ data }) => parent.postMessage(data, '*'));</script><iframe src=${src}></iframe>`
     );
   }
+  if (pathname === '/framebuster/go') {
+    return html(
+      response,
+      `<!doctype html><title>go</title><script>addEventListener('message', ({ source, data }) => { if (source === parent && typeof data?.go === 'string') location.href = data.go; }); parent.postMessage({ framebuster: 'go', href: location.href }, '*');</script>`,
+      { 'x-frame-options': 'DENY' }
+    );
+  }
   const name = /^\/framebuster\/(\w+)$/.exec(pathname)?.[1];
   const policy = framebusterPolicies[name];
   if (!policy) return false;

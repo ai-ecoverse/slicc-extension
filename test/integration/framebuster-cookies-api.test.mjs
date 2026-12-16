@@ -413,3 +413,32 @@ test('a store lookup that fails gets no cookies', async () => {
   await held.ready;
   assert.equal(fake.rules.size, 0);
 });
+
+test('an ordinary sliccy.ai frame gets no cookie rule and none of its Set-Cookie lines are stored', async () => {
+  const jar = [
+    { domain: 'get.sliccy.ai', path: '/', name: 'own', value: secret },
+    { domain: '.sliccy.ai', path: '/', name: 'zone', value: `${secret}-z` },
+    { domain: 'sliccy.ai', path: '/', name: 'apex', value: `${secret}-a` },
+  ];
+  for (const url of ['https://get.sliccy.ai/start', 'https://sliccy.ai/']) {
+    const { api, rules, stored, link } = opened({ jar });
+    link.send({ open: { url } });
+    await settle();
+    const src = link.posted.find((message) => message.src)?.src;
+    assert.ok(src, url);
+    assert.equal([...rules.values()].filter(cookieRule).length, 0, url);
+    api.webNavigation.onBeforeNavigate.fire({ tabId: 9, frameId: 4, url: src });
+    api.webRequest.onHeadersReceived.fire({
+      tabId: 9,
+      frameId: 4,
+      type: 'sub_frame',
+      url: src,
+      responseHeaders: [{ name: 'set-cookie', value: 'n=v; Domain=sliccy.ai\nm=w' }],
+    });
+    api.cookies.onChanged.fire({ cookie: { domain: '.sliccy.ai', storeId: '0' } });
+    await settle();
+    assert.deepEqual(stored, [], url);
+    assert.equal([...rules.values()].filter(cookieRule).length, 0, url);
+    assert.equal(JSON.stringify(link.posted).includes(secret), false);
+  }
+});
