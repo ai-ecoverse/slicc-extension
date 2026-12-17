@@ -20,7 +20,7 @@ const sheets = {
   unowned: { frameId: 'gone', text: '.unowned-secret { color: red }' },
   named: {
     frameId: 'root',
-    text: '.named-secret { color: red }',
+    text: '.named { color: purple }',
     sourceURL: 'https://vault.sliccy.ai/named.css',
   },
 };
@@ -125,13 +125,13 @@ async function mixed(t) {
 
 const ids = (list) => list.map((entry) => entry.styleSheetId);
 
-test('seven: a protected child frame leaves the top and ordinary frames their stylesheets, and withholds its own', async (t) => {
+test('seven: a protected child frame leaves the top and ordinary frames their stylesheets, also one from a protected origin, and withholds its own', async (t) => {
   const tab = await mixed(t);
   const added = tab.messages
     .filter((message) => message.method === 'CSS.styleSheetAdded')
     .map((message) => message.params.header.styleSheetId);
-  assert.deepEqual(added, ['top', 'plain']);
-  for (const styleSheetId of ['top', 'plain']) {
+  assert.deepEqual(added, ['top', 'plain', 'named']);
+  for (const styleSheetId of ['top', 'plain', 'named']) {
     assert.equal(
       (await tab.command('CSS.getStyleSheetText', { styleSheetId })).result?.text,
       sheets[styleSheetId].text
@@ -142,13 +142,18 @@ test('seven: a protected child frame leaves the top and ordinary frames their st
   }
   assert.deepEqual((await tab.command('CSS.startRuleUsageTracking')).result, {});
   const delta = (await tab.command('CSS.takeCoverageDelta')).result;
-  assert.deepEqual(ids(delta.coverage), ['top', 'plain']);
+  assert.deepEqual(ids(delta.coverage), ['top', 'plain', 'named']);
   assert.equal(delta.timestamp, 4);
   assert.deepEqual(ids((await tab.command('CSS.stopRuleUsageTracking')).result.ruleUsage), [
     'top',
     'plain',
+    'named',
   ]);
-  assert.deepEqual(ids((await tab.command('CSS.getMediaQueries')).result.medias), ['top', 'plain']);
+  assert.deepEqual(ids((await tab.command('CSS.getMediaQueries')).result.medias), [
+    'top',
+    'plain',
+    'named',
+  ]);
   const matched = await tab.command('CSS.getMatchedStylesForNode', { nodeId: nodes.root });
   assert.equal(matched.result?.matchedCSSRules?.[0]?.rule.styleSheetId, 'top');
   await tab.emit('CSS.styleSheetChanged', { styleSheetId: 'top' });
@@ -171,7 +176,7 @@ test('seven: a protected child frame leaves the top and ordinary frames their st
 test('seven: the protected frame’s stylesheets, unowned sheets, its nodes and owner-less CSS events stay withheld', async (t) => {
   const tab = await mixed(t);
   const reads = [];
-  for (const styleSheetId of ['vault', 'unowned', 'named', 'never-announced']) {
+  for (const styleSheetId of ['vault', 'unowned', 'never-announced']) {
     for (const [method, params] of [
       ['CSS.getStyleSheetText', { styleSheetId }],
       ['CSS.collectClassNames', { styleSheetId }],
@@ -222,7 +227,7 @@ test('seven: the protected frame’s stylesheets, unowned sheets, its nodes and 
     ['CSS.getMediaQueries', 'medias'],
   ]) {
     const listed = ids((await tab.command(method)).result[key]);
-    assert.deepEqual(listed, ['top', 'plain'], method);
+    assert.deepEqual(listed, ['top', 'plain', 'named'], method);
   }
   const before = tab.messages.length;
   for (const [method, params] of [
@@ -273,5 +278,8 @@ test('seven: an ordinary frame’s stylesheets are withheld once its document is
     sheets.top.text
   );
   assert.deepEqual((await tab.command('CSS.startRuleUsageTracking')).result, {});
-  assert.deepEqual(ids((await tab.command('CSS.takeCoverageDelta')).result.coverage), ['top']);
+  assert.deepEqual(ids((await tab.command('CSS.takeCoverageDelta')).result.coverage), [
+    'top',
+    'named',
+  ]);
 });

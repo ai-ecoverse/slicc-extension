@@ -72,9 +72,10 @@ for (const [name, make] of [
       `https://ordinary.test/redirect?${new URLSearchParams({ to: sheet('vault.sliccy.ai', 'https://ordinary.test/x.css', n) })}`,
   ],
 ]) {
-  test(`a style sheet named by a sourceURL comment stays withheld when its final response URL is ${name}`, async (t) => {
+  test(`a style sheet named by a sourceURL comment on an ordinary page reaches the client and reads when it is ${name}`, async (t) => {
     const seen = await observe(t, make);
-    assert.deepEqual(seen.labelled, []);
-    assert.equal(seen.carried, 0);
+    assert.equal(seen.labelled.length, 1, JSON.stringify(seen.labelled));
+    assert.equal(seen.labelled[0].sourceURL, 'https://ordinary.test/x.css');
+    assert.match(seen.texts[0].result?.text ?? '', new RegExp(`\\.labelled-${seen.n} \\{`));
   });
 }

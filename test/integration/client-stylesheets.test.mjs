@@ -22,18 +22,23 @@ const kept = [
     sourceURL: 'https://example.test/x.css',
     hasSourceURL: false,
   }),
-];
-const withheld = [
-  sheet('injected-extension', 'injected', {
-    sourceURL: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/content.css',
-  }),
   sheet('injected-protected', 'injected', {
     sourceURL: 'https://vault.sliccy.ai/x.css',
     hasSourceURL: false,
   }),
 ];
+const withheld = [
+  sheet('injected-extension', 'injected', {
+    sourceURL: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/content.css',
+  }),
+];
+const shortened = kept.map((header) =>
+  header.sourceURL.startsWith('https://vault.sliccy.ai/')
+    ? { ...header, sourceURL: 'https://vault.sliccy.ai' }
+    : header
+);
 
-test('seven: inspector and injected stylesheets on an ordinary page reach the client with their rule usage', async (t) => {
+test('seven: inspector and injected stylesheets on an ordinary page reach the client with their rule usage, also from a protected origin', async (t) => {
   const tab = await backend();
   t.after(tab.close);
   const usage = [...kept, ...withheld].map(({ styleSheetId }) => ({
@@ -57,7 +62,7 @@ test('seven: inspector and injected stylesheets on an ordinary page reach the cl
   const shown = tab.messages
     .filter((message) => message.method === 'CSS.styleSheetAdded')
     .map((message) => message.params.header);
-  assert.deepEqual(shown, kept);
+  assert.deepEqual(shown, shortened);
   assert.deepEqual((await tab.command('CSS.startRuleUsageTracking')).result, {});
   const rules = (await tab.command('CSS.stopRuleUsageTracking')).result.ruleUsage;
   const delta = (await tab.command('CSS.takeCoverageDelta')).result.coverage;

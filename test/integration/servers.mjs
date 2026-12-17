@@ -530,27 +530,67 @@ export async function pages(tls) {
     }
     if (pathname === '/labelled-sheet') {
       const n = (searchParams.get('n') ?? '').replace(/\W/g, '');
+      const notes = [
+        ['sourceURL', searchParams.get('label')],
+        ['sourceMappingURL', searchParams.get('map')],
+      ]
+        .filter(([, value]) => value !== null)
+        .map(([name, value]) => `/*# ${name}=${value} */\n`)
+        .join('');
+      const jar = (searchParams.get('jar') ?? '').replace(/\W/g, '');
+      const mapped = searchParams.has('smap')
+        ? { sourcemap: `theme.css.map?k=MAPMARK${[...n].reverse().join('')}` }
+        : {};
       return response
-        .writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-store' })
-        .end(
-          `.labelled-${n} { color: rgb(1, 2, 3) }\n/*# sourceURL=${searchParams.get('label')} */\n`
-        );
+        .writeHead(200, {
+          'content-type': 'text/css; charset=utf-8',
+          'cache-control': 'no-store',
+          ...(jar
+            ? {
+                'set-cookie': `sheetjar=JARMARK${[...jar].reverse().join('')}; Secure; SameSite=None; Path=/`,
+              }
+            : {}),
+          ...mapped,
+        })
+        .end(`.labelled-${n} { color: rgb(1, 2, 3) }\n${notes}`);
     }
     if (pathname === '/labelled-page') {
       const n = (searchParams.get('n') ?? '').replace(/\W/g, '');
-      const href = (searchParams.get('href') ?? '')
-        .replaceAll('&', '&amp;')
-        .replaceAll('"', '&quot;');
+      const attribute = (text) => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+      const links = searchParams
+        .getAll('href')
+        .map((href) => `<link rel="stylesheet" href="${attribute(href)}">`)
+        .join('');
+      const frame = searchParams.get('frame');
+      const child = frame === null ? '' : `<iframe src="${attribute(frame)}"></iframe>`;
       return response
         .writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
         .end(
-          `<!doctype html><title>labelled</title><link rel="stylesheet" href="${href}"><style>.marker-${n} { color: blue }</style><p class="labelled-${n} marker-${n}">${n}</p>`
+          `<!doctype html><title>labelled</title>${links}<style>.marker-${n} { color: blue }</style><p class="labelled-${n} marker-${n}">${n}</p>${child}`
+        );
+    }
+    if (pathname === '/protected-sheet-frame') {
+      const n = (searchParams.get('n') ?? '').replace(/\W/g, '');
+      return response
+        .writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'set-cookie': `framejar=FRAMECOOKIE${n}; Secure; SameSite=None; Path=/`,
+        })
+        .end(
+          `<!doctype html><title>protected</title><link rel="stylesheet" href="/labelled-sheet?n=${n}frame"><style>.frameinline-${n} { color: red }</style><script>globalThis.__frameScript = 'FRAMESCRIPT${n}';</script><p class="frameinline-${n} labelled-${n}frame">FRAMEDOM${n}</p>`
         );
     }
     if (pathname === '/redirect') {
+      const to = searchParams.get('to') ?? '/';
+      const mark = searchParams.get('mark');
+      const marked =
+        mark === null
+          ? to
+          : `${to}${to.includes('?') ? '&' : '?'}code=HOPMARK${[...mark].reverse().join('')}`;
       return response
         .writeHead(302, {
-          location: searchParams.get('to') ?? '/',
+          location: marked,
           'cache-control': 'no-store',
         })
         .end();
