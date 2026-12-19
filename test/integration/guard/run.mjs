@@ -55,6 +55,8 @@ const hosts = [
   'exa%20mple.sliccy.ai',
   'xn--1ug.sliccy.ai',
   'xn--a.sliccy.ai',
+  'xn--1ug.b.sliccy.ai',
+  'xn--a.b.sliccy.ai',
 ];
 const binding = '__sliccGuardEvent';
 const cachesAuth = (vector) => JSON.stringify([vector.setup, vector.trigger]).includes('/auth/');
