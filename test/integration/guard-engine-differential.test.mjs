@@ -43,6 +43,18 @@ function legacyURL(url, options) {
   return old.url(url, options) || old.url(url.replace(/^ws(s?):/i, 'http$1:'), options);
 }
 
+const UNICODE18 = 'Unicode 18 IDNA: a host the old parser rejected is valid and ordinary';
+
+function reparsed(url) {
+  return old.unparseable(url) && !current.unparseable(url);
+}
+
+function websocketOwner(row) {
+  return (
+    /^wss?:/i.test(row.url) && old.target({ ...row, url: row.url.replace(/^ws(s?):/i, 'http$1:') })
+  );
+}
+
 function compare(before, after, reason, row) {
   if (before === after) return;
   assert.ok(reason, `unapproved change ${before} -> ${after}: ${JSON.stringify(row)}`);
@@ -54,7 +66,8 @@ test('old and engine URL decisions, including read-only and websocket evidence',
       const before = legacyURL(url, { readOnly });
       const after = current.url(url, { readOnly });
       const reason = before
-        ? url === strictExternal && 'non-special scheme'
+        ? (url === strictExternal && 'non-special scheme') ||
+          (reparsed(url) && current.urlClass(url).role === 'ordinary' && UNICODE18)
         : current.unparseable(url) && 'Rust URL parser or read-only protective fallback';
       compare(before, after, reason, { url, readOnly });
     }
@@ -79,7 +92,11 @@ test('old and engine target, cookie and partition decisions', () => {
         ? '2c: a sealed child target is protected'
         : emptyDocument || errorDocument
           ? 'own origin: opener, previous verdict and failed URL do not prevent recovery'
-          : !before && current.unparseable(row.url) && 'Rust URL parser';
+          : before && !after && reparsed(row.url) && classification.role === 'ordinary'
+            ? UNICODE18
+            : !before && after && websocketOwner(row)
+              ? 'WebSocket ownership now also applies to targets'
+              : !before && current.unparseable(row.url) && 'Rust URL parser';
     compare(before, after, reason, row);
     assert.equal(after, row.protected, JSON.stringify(row));
   }
@@ -123,12 +140,13 @@ test('old and engine target, cookie and partition decisions', () => {
     const changed = key.replace(/(^|\^0)ws(s?):/gi, '$1http$2:');
     const ws = changed !== key && old.storageKey(changed);
     const reason =
-      !before &&
-      (ws
-        ? 'WebSocket ownership now also applies to storage keys'
-        : role === 'unparseable'
-          ? 'strict Chromium StorageKey grammar: a malformed key is protected'
-          : role === 'extra' && 'a ^0 site covers the configured extra origins it contains');
+      (before && !after && role === 'ordinary' && key.split('^0').some(reparsed) && UNICODE18) ||
+      (!before &&
+        (ws
+          ? 'WebSocket ownership now also applies to storage keys'
+          : role === 'unparseable'
+            ? 'strict Chromium StorageKey grammar: a malformed key is protected'
+            : role === 'extra' && 'a ^0 site covers the configured extra origins it contains'));
     compare(before, after, reason, key);
   }
 });
@@ -241,6 +259,13 @@ test('only a formerly authorised https sender has the seven role', () => {
         !excludedLabelPrefixes.some((p) => label.startsWith(p))
     );
     const after = current.urlClass(url).role === 'seven';
-    compare(before, after, before && !after && current.unparseable(url) && 'Rust URL parser', url);
+    const role = current.urlClass(url).role;
+    const reason =
+      before &&
+      !after &&
+      ((current.unparseable(url) && 'Rust URL parser') ||
+        (role === 'slicc' &&
+          'Unicode 18 IDNA: a one-label Unicode host that IDNA rejects keeps the zone class, slicc, and is never a Seven label'));
+    compare(before, after, reason, url);
   }
 });
