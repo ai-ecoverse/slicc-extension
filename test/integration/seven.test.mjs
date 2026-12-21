@@ -196,3 +196,53 @@ test('a seven page cannot open or navigate to a seven preview, while echo.sliccy
     await chrome.cdp.send('Target.closeTarget', { targetId: info.targetId }).catch(() => undefined);
   }
 });
+
+async function ntfyTargets() {
+  const { targetInfos } = await chrome.cdp.send('Target.getTargets');
+  return targetInfos.filter(
+    (info) => info.type === 'page' && info.url.startsWith('https://ntfy.sliccy.ai/')
+  ).length;
+}
+
+test('ntfy.sliccy.ai gets no extension content script, and a seven page can neither open nor navigate to it', async (t) => {
+  const control = await scripts(t, 'seven.sliccy.ai');
+  assert.equal(control.main, true, 'control: page.js runs on seven.sliccy.ai');
+  assert.equal(control.isolated, 1, 'control: relay.js runs on seven.sliccy.ai');
+  const ntfy = await scripts(t, 'ntfy.sliccy.ai');
+  assert.equal(ntfy.main, false, 'page.js must not run on ntfy.sliccy.ai');
+  assert.equal(ntfy.isolated, 0, 'relay.js must not run on ntfy.sliccy.ai');
+  assert.equal(
+    await ntfy.page.evaluate(() => new URL(location.href).origin),
+    'https://ntfy.sliccy.ai'
+  );
+  const before = await ntfyTargets();
+  const page = await chrome.visit(t, 'https://seven.sliccy.ai/');
+  const answer = await page.evaluate(async () => {
+    const cdp = globalThis.sliccExtension.cdp;
+    const fail = async (method, params, sessionId) => {
+      try {
+        await cdp.send(method, params, sessionId);
+        return 'ran';
+      } catch (error) {
+        return error.message;
+      }
+    };
+    const opened = await fail('Target.createTarget', { url: 'https://ntfy.sliccy.ai/alerts' });
+    const created = await cdp.send('Target.createTarget', { url: 'https://other.test/' });
+    const session = await cdp.send('Target.attachToTarget', {
+      targetId: created.targetId,
+      flatten: true,
+    });
+    const navigated = await fail(
+      'Page.navigate',
+      { url: 'https://ntfy.sliccy.ai/alerts' },
+      session.sessionId
+    );
+    await cdp.send('Target.closeTarget', { targetId: created.targetId }).catch(() => undefined);
+    return { opened, navigated, control: typeof session.sessionId };
+  });
+  assert.equal(answer.opened, refused);
+  assert.equal(answer.navigated, refused);
+  assert.equal(answer.control, 'string', 'control: other.test opens and attaches');
+  assert.equal(await ntfyTargets(), before, 'no ntfy tab was opened');
+});

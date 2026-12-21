@@ -368,6 +368,7 @@ test('a target whose query alone carries a protected URL is unprotected, and its
     (item) => !item.protected && !match.url(item.url) && namesProtectedUrl(item.url, any)
   );
   assert.ok(nested.length > 0);
+  let shortened = 0;
   for (const item of nested) {
     assert.equal(match.target(item), false, item.url);
     assert.equal(urlProtected(match, item.url), false, item.url);
@@ -376,11 +377,15 @@ test('a target whose query alone carries a protected URL is unprotected, and its
     const named = [...inner.values()].filter((value) => any(value));
     assert.ok(named.length > 0, item.url);
     for (const value of named) {
-      assert.ok(!shown.includes(value), shown);
-      assert.ok(shown.includes(new URL(value).origin), shown);
+      const { origin } = new URL(value);
+      const bare = value === origin || value === `${origin}/`;
+      if (!bare) shortened++;
+      assert.equal(shown.includes(value), bare, shown);
+      assert.ok(shown.includes(origin), shown);
     }
     assert.equal(redactText(shown, any), shown);
   }
+  assert.ok(shortened > 0);
 });
 
 test('an untrusted sender is disconnected before a CDP command can run', () => {
