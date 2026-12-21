@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import vm from 'node:vm';
 import { listen, trusted } from '../../extension/cdp.js';
+import { framed, ordinaryHosts } from '../../extension/framebuster.js';
 import { protectedOrigins } from '../../extension/protected.mjs';
 import { protectedRules } from '../../extension/protected-rules.js';
 import {
@@ -92,6 +93,7 @@ function doc(url, window = new URL(url).origin, location = new URL(url).origin) 
 
 const label63 = `a${'b'.repeat(61)}c`;
 const pilot = 'lease-pilot.sliccy.ai';
+const ntfy = 'ntfy.sliccy.ai';
 const seven = [
   'seven.sliccy.ai',
   'lease-pilot-x.sliccy.ai',
@@ -183,6 +185,13 @@ for (const [name, gate] of Object.entries(gates)) {
     assert.deepEqual(answers, [false, false]);
     assert.equal(gate(doc('https://seven.sliccy.ai/')), true, 'control: seven.sliccy.ai');
     assert.equal(gate(doc('https://www.sliccy.ai/')), true, 'control: www.sliccy.ai');
+  });
+
+  test(`${name}: the ntfy host gets no seven API, on 443 too, while its look-alikes keep it`, () => {
+    const answers = [`https://${ntfy}/`, `https://${ntfy}:443/alerts`].map((url) => gate(doc(url)));
+    assert.deepEqual(answers, [false, false]);
+    assert.equal(gate(doc('https://ntfy2.sliccy.ai/')), true, 'control: ntfy2.sliccy.ai');
+    assert.equal(gate(doc('https://ntfy-x.sliccy.ai/')), true, 'control: ntfy-x.sliccy.ai');
   });
 
   test(`${name}: http documents fail`, () => {
@@ -318,6 +327,34 @@ test('the content scripts exclude the lease-pilot host', () => {
   for (const entry of manifest.content_scripts) {
     assert.ok(entry.exclude_matches.includes(`https://${pilot}/*`), entry.js.join(' '));
   }
+});
+
+test('the content scripts exclude the ntfy host the pinned catalog excludes', () => {
+  assert.ok(catalog.seven.excludedLabels.includes('ntfy'), 'the pinned catalog');
+  for (const entry of manifest.content_scripts) {
+    assert.ok(entry.exclude_matches.includes(`https://${ntfy}/*`), entry.js.join(' '));
+  }
+});
+
+test('the ntfy host stays protected: seven cannot attach to it, and the framebuster never frames it', async () => {
+  const guard = protectedOrigins(protectedRules);
+  for (const url of [`https://${ntfy}/`, `https://${ntfy}:443/alerts`]) {
+    assert.equal(guard.url(url), true, `guard.url ${url}`);
+    assert.equal(guard.target({ url, type: 'page' }), true, `guard.target page ${url}`);
+    assert.equal(guard.target({ url, type: 'iframe' }), true, `guard.target iframe ${url}`);
+    assert.deepEqual(
+      await sevenAttach(url),
+      {
+        refused:
+          'slicc: refused: this page or frame is protected and cannot be read or controlled.',
+        attached: 0,
+      },
+      `seven ${url}`
+    );
+    assert.throws(() => framed(url), /never frames ntfy\.sliccy\.ai/, `framebuster ${url}`);
+  }
+  assert.equal(guard.cookieDomain(ntfy), true, 'cookies');
+  assert.equal(ordinaryHosts.includes(ntfy), false, 'framebuster ordinary hosts');
 });
 
 function withLabels(excludedLabels) {

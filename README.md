@@ -94,7 +94,7 @@ To tell whether an event arrived live under such a layout, call `await sliccExte
 
 ## What you can rely on
 
-- **Only seven gets the extension.** The vault hosts, `get`, `mcpcat`, `echo`, `lease-pilot`, the sliccy.ai apex and every site outside sliccy.ai get no content scripts, fetch relay or debugger. No web page can `chrome.runtime.connect` to the extension.
+- **Only seven gets the extension.** The vault hosts, `get`, `mcpcat`, `echo`, `lease-pilot`, `ntfy`, the sliccy.ai apex and every site outside sliccy.ai get no content scripts, fetch relay or debugger. No web page can `chrome.runtime.connect` to the extension.
 - **Protected origins are out of reach.** The vault hosts and the one-label sliccy.ai hosts (seven, www, branch previews such as `main--seven`), except `get`, `mcpcat`, `echo` and `lease-pilot`, can't be driven or read through the debugger. Hosts are checked under Unicode 18 IDNA. A URL whose host is invalid under it is refused, such as a right-to-left label holding U+1B3A. A one-label sliccy.ai host stays protected even when its label is invalid: written as `xn--` it is still a seven host, written in Unicode it is not. The list comes from the pinned [slicc-browsers](https://github.com/ai-ecoverse/slicc-browsers#protected-origins) catalog, and every build is tested with its [guard vectors](https://github.com/ai-ecoverse/slicc-browsers#guard-vectors).
 - **No browser-wide weakening.** No browser session and no certificate-error overrides.
 - **Nothing is fetched at runtime.** The guard engine and the annotations editor are bundled at pinned versions.

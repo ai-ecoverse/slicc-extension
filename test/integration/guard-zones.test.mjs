@@ -23,6 +23,7 @@ const OWNED = [
   'vault.sliccy.ai',
   'vault-preview.sliccy.ai',
   'vault-x.sliccy.ai',
+  'ntfy.sliccy.ai',
 ];
 const UNLISTED = ['get.sliccy.ai', 'mcpcat.sliccy.ai', 'echo.sliccy.ai', 'lease-pilot.sliccy.ai'];
 const ORDINARY = [
@@ -57,6 +58,7 @@ const PATTERNS = [
   ['https://main--seven.sliccy.ai/*', HOST],
   ['*://vault.sliccy.ai/*', HOST],
   ['https://vault-x.sliccy.ai/*', HOST],
+  ['https://ntfy.sliccy.ai/*', HOST],
   ['*.sliccy.ai', HOST],
   ['*.sliccy.ai/*', HOST],
   ['https://*.sliccy.ai/*', HOST],
@@ -93,6 +95,7 @@ const COOKIE_DOMAINS = [
   ['.sliccy.ai', true],
   ['www.sliccy.ai', true],
   ['.main--seven.sliccy.ai', true],
+  ['.ntfy.sliccy.ai', true],
   ['get.sliccy.ai', false],
   ['.echo.sliccy.ai', false],
   ['a.b.sliccy.ai', false],
@@ -287,11 +290,15 @@ function runsInit(source, host) {
   return error;
 }
 
-test('the pinned catalog protects one label under sliccy.ai bar the listed labels, with the vault by name', () => {
+test('the pinned catalog protects one label under sliccy.ai bar the listed labels, with the vault by name and ntfy as a protected credential label', () => {
   assert.deepEqual(protectedRules.domains, []);
   assert.deepEqual(protectedRules.hosts, ['vault.sliccy.ai']);
   assert.deepEqual(protectedRules.zones, [
-    { domain: 'sliccy.ai', unprotectedLabels: ['get', 'mcpcat', 'echo', 'lease-pilot'] },
+    {
+      domain: 'sliccy.ai',
+      unprotectedLabels: ['get', 'mcpcat', 'echo', 'lease-pilot'],
+      credentialLabels: ['ntfy'],
+    },
   ]);
 });
 
