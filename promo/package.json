@@ -8,7 +8,7 @@
     "render": "node render.mjs"
   },
   "devDependencies": {
-    "@ai-ecoverse/slicc-kernel": "1.222.7",
+    "@ai-ecoverse/slicc-kernel": "1.222.8",
     "@ai-ecoverse/slicc-spectrum": "2.40.2",
     "@ai-ecoverse/wasm-bash": "5.3.0-29",
     "@ai-ecoverse/wasm-coreutils": "9.12.0-20",
