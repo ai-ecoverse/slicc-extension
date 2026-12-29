@@ -30,7 +30,7 @@
     "@ai-ecoverse/slicc-cdp": "2.17.7",
     "@ai-ecoverse/slicc-shared-web": "3.17.6",
     "@biomejs/biome": "2.6.11",
-    "@semantic-release/exec": "8.0.0",
+    "@semantic-release/exec": "8.0.1",
     "esbuild": "0.28.2",
     "guard-baseline": "npm:@ai-ecoverse/slicc-browsers@1.50.0",
     "lefthook": "2.3.3",
